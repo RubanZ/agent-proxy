@@ -1,0 +1,547 @@
+{
+  "config": {
+    "version": 1,
+    "profiles": [],
+    "agents": [
+      {
+        "id": "codex",
+        "name": "Codex",
+        "profileID": "",
+        "executable": "",
+        "mode": "guarded"
+      },
+      {
+        "id": "claude",
+        "name": "Claude Code",
+        "profileID": "",
+        "executable": "",
+        "mode": "guarded"
+      },
+      {
+        "id": "agy",
+        "name": "Antigravity",
+        "profileID": "",
+        "executable": "",
+        "mode": "guarded"
+      }
+    ]
+  },
+  "usage": [
+    {
+      "agent": "claude",
+      "model": "canonical-1",
+      "source": "claude-otel",
+      "counts": {
+        "input": 10,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T14:53:38Z",
+      "available": [
+        "input"
+      ]
+    },
+    {
+      "agent": "claude",
+      "model": "canonical-2",
+      "source": "claude-otel",
+      "counts": {
+        "input": 10,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T14:53:38Z",
+      "available": [
+        "input"
+      ]
+    },
+    {
+      "agent": "claude",
+      "model": "numeric-1",
+      "source": "claude-otel",
+      "counts": {
+        "input": 10,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T14:53:38Z",
+      "available": [
+        "input"
+      ]
+    },
+    {
+      "agent": "claude",
+      "model": "numeric-2",
+      "source": "claude-otel",
+      "counts": {
+        "input": 10,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T14:53:38Z",
+      "available": [
+        "input"
+      ]
+    },
+    {
+      "agent": "claude",
+      "model": "padded-1",
+      "source": "claude-otel",
+      "counts": {
+        "input": 10,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T14:53:38Z",
+      "available": [
+        "input"
+      ]
+    },
+    {
+      "agent": "claude",
+      "model": "padded-2",
+      "source": "claude-otel",
+      "counts": {
+        "input": 10,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T14:53:38Z",
+      "available": [
+        "input"
+      ]
+    },
+    {
+      "agent": "claude",
+      "model": "large-1",
+      "source": "claude-otel",
+      "counts": {
+        "input": 1000000,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T14:53:38Z",
+      "available": [
+        "input"
+      ]
+    },
+    {
+      "agent": "claude",
+      "model": "large-2",
+      "source": "claude-otel",
+      "counts": {
+        "input": 1000000,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T14:53:38Z",
+      "available": [
+        "input"
+      ]
+    },
+    {
+      "agent": "claude",
+      "model": "absent-1",
+      "source": "claude-otel",
+      "counts": {
+        "input": 10,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T14:53:38Z",
+      "available": [
+        "input"
+      ]
+    },
+    {
+      "agent": "claude",
+      "model": "absent-2",
+      "source": "claude-otel",
+      "counts": {
+        "input": 10,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T14:53:38Z",
+      "available": [
+        "input"
+      ]
+    },
+    {
+      "agent": "claude",
+      "model": "long-1",
+      "source": "claude-otel",
+      "counts": {
+        "input": 10,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T14:53:38Z",
+      "available": [
+        "input"
+      ]
+    },
+    {
+      "agent": "claude",
+      "model": "long-2",
+      "source": "claude-otel",
+      "counts": {
+        "input": 10,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T14:53:38Z",
+      "available": [
+        "input"
+      ]
+    },
+    {
+      "agent": "claude",
+      "model": "longevent-1",
+      "source": "claude-otel",
+      "counts": {
+        "input": 10,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T14:53:38Z",
+      "available": [
+        "input"
+      ]
+    },
+    {
+      "agent": "claude",
+      "model": "longevent-2",
+      "source": "claude-otel",
+      "counts": {
+        "input": 10,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T14:53:38Z",
+      "available": [
+        "input"
+      ]
+    },
+    {
+      "agent": "claude",
+      "model": "longboth-1",
+      "source": "claude-otel",
+      "counts": {
+        "input": 10,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T14:53:38Z",
+      "available": [
+        "input"
+      ]
+    },
+    {
+      "agent": "claude",
+      "model": "longboth-2",
+      "source": "claude-otel",
+      "counts": {
+        "input": 10,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T14:53:38Z",
+      "available": [
+        "input"
+      ]
+    },
+    {
+      "agent": "claude",
+      "model": "absentlong-1",
+      "source": "claude-otel",
+      "counts": {
+        "input": 10,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T14:53:38Z",
+      "available": [
+        "input"
+      ]
+    },
+    {
+      "agent": "claude",
+      "model": "absentlong-2",
+      "source": "claude-otel",
+      "counts": {
+        "input": 10,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T14:53:38Z",
+      "available": [
+        "input"
+      ]
+    },
+    {
+      "agent": "claude",
+      "model": "pair-1",
+      "source": "claude-otel",
+      "counts": {
+        "input": 15,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T15:19:20Z",
+      "available": [
+        "input"
+      ]
+    },
+    {
+      "agent": "claude",
+      "model": "chain-1",
+      "source": "claude-otel",
+      "counts": {
+        "input": 15,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T15:19:20Z",
+      "available": [
+        "input"
+      ]
+    },
+    {
+      "agent": "claude",
+      "model": "widths-1",
+      "source": "claude-otel",
+      "counts": {
+        "input": 15,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T15:19:20Z",
+      "available": [
+        "input"
+      ]
+    },
+    {
+      "agent": "claude",
+      "model": "wide-1",
+      "source": "claude-otel",
+      "counts": {
+        "input": 15,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T15:45:06Z",
+      "available": [
+        "input"
+      ]
+    },
+    {
+      "agent": "claude",
+      "model": "wide-2",
+      "source": "claude-otel",
+      "counts": {
+        "input": 10,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T15:45:06Z",
+      "available": [
+        "input"
+      ]
+    },
+    {
+      "agent": "claude",
+      "model": "huge-1",
+      "source": "claude-otel",
+      "counts": {
+        "input": 10,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T15:45:06Z",
+      "available": [
+        "input"
+      ]
+    },
+    {
+      "agent": "claude",
+      "model": "beyond-1",
+      "source": "claude-otel",
+      "counts": {
+        "input": 10,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T15:45:06Z",
+      "available": [
+        "input"
+      ]
+    },
+    {
+      "agent": "claude",
+      "model": "beyond-2",
+      "source": "claude-otel",
+      "counts": {
+        "input": 10,
+        "output": 0,
+        "cached": 0,
+        "cacheWrite": 0,
+        "reasoning": 0
+      },
+      "updated": "2026-12-27T15:45:06Z",
+      "available": [
+        "input"
+      ]
+    }
+  ],
+  "counters": {
+    "1e62361ae9b3f1cbd9edc7075fdb4107a5f8cc7f3b1a654d9e75ea6673b7cfd6": {
+      "input": 10,
+      "output": 0,
+      "cached": 0,
+      "cacheWrite": 0,
+      "reasoning": 0
+    },
+    "2c4ab8920241ddf5d70485e7be0c5b944c87d360fe6db2165c595e7d2837c2ad": {
+      "input": 1000000,
+      "output": 0,
+      "cached": 0,
+      "cacheWrite": 0,
+      "reasoning": 0
+    },
+    "2d6cc01f4a32ac0027c4019b159bfdc1c6502b87317dae170cdfad382127fd84": {
+      "input": 10,
+      "output": 0,
+      "cached": 0,
+      "cacheWrite": 0,
+      "reasoning": 0
+    },
+    "300a0b81c019a8a5ec7aa6cc90acca9650bac1a8ef283006a855a109e3aab39c": {
+      "input": 10,
+      "output": 0,
+      "cached": 0,
+      "cacheWrite": 0,
+      "reasoning": 0
+    },
+    "443b8144c5e8cbc5aa8b94a0fed88f696a9a36b9683a1fd12e1cc1c8ff9580f6": {
+      "input": 10,
+      "output": 0,
+      "cached": 0,
+      "cacheWrite": 0,
+      "reasoning": 0
+    },
+    "4ca9755af24ab80aeee7984938d5aa1d742d255c5f7516c9a306766b975e734f": {
+      "input": 10,
+      "output": 0,
+      "cached": 0,
+      "cacheWrite": 0,
+      "reasoning": 0
+    },
+    "56d2c762b1fa77d6b9057941f4f3318f0b72b3dc3a5e4922e01493b116c5d393": {
+      "input": 10,
+      "output": 0,
+      "cached": 0,
+      "cacheWrite": 0,
+      "reasoning": 0
+    },
+    "5b18faa2bf0ade961e01ef5208804142ff81993b7658da27923e7060c85453f9": {
+      "input": 10,
+      "output": 0,
+      "cached": 0,
+      "cacheWrite": 0,
+      "reasoning": 0
+    },
+    "76cd18b20889824b1cfcbb7201673af5dc61a010adb7926f28c7b676829a821a": {
+      "input": 10,
+      "output": 0,
+      "cached": 0,
+      "cacheWrite": 0,
+      "reasoning": 0
+    },
+    "980a8d9f1717e9bafac4583275bdd2721baed24a7af18bc093ce6e742b709835": {
+      "input": 10,
+      "output": 0,
+      "cached": 0,
+      "cacheWrite": 0,
+      "reasoning": 0
+    },
+    "e5a545570d42386c77dae562d2050edfd9e28dde694f7db88604b47046550c34": {
+      "input": 10,
+      "output": 0,
+      "cached": 0,
+      "cacheWrite": 0,
+      "reasoning": 0
+    }
+  },
+  "seen": {
+    "03b5a47e58166337a05fe7ff6fcf6b58c24c7e8fd45ee3989e7e1b7d9a872195": true,
+    "230ffc2ae01e221c41c4aff89955a26b1eb274e627ab7b38f2215ccd7bf553e0": true,
+    "3ad0af04cad54868889ecd5a057dea1ea60acb86a605eeab4d76332547fdca45": true,
+    "425def26b203c5e8a9dd232fa89d4f9c648fd1c2e597cdc12b7cf1725e1a7043": true,
+    "4d7f3ad857d1c40917af02b871a424e77c7c5c6f9c01b3776ebe6fb409615026": true,
+    "552a9ae00c240585ad47cc03769992e03ae78d56c4d55bfa2037cf0e4108a3b0": true,
+    "6b71367fbcb5f538ec83bdb8c25d2a486af493eacc2d1d96eb32e6a12b428136": true,
+    "6d63026c29ac7a23d9594b212052074fab7f95d7de46f8221c155d801c81f429": true,
+    "6fdc8d5c8ca312f64b43528673de57af3f41114eaaa3710b7f95a9caff9d3c71": true,
+    "7759118b04dc6bb21563338bb6974dc0506997ef572af4381f96e0aebf714ee6": true,
+    "804322d3a9f9de99eb4119afd7f4c919a848662c742f43da2d96f01934bf2c6f": true,
+    "926619c887804ee6d7ddc54f698dbc4d59607052d3c9363a8f71b514d136fd42": true,
+    "939105c24afa9a22f7e157a29b5ca6d881685c55d18de82e09e5e5f2e0e42b64": true,
+    "d6825f32343fe4581f13d2e6bcc5fe9663df8ce910fb6bf968de5b29e9421ccf": true,
+    "e228181f189406c4fce2d8e76fd184424b57c7b875134b53caf6fc8cc5d66ef9": true,
+    "e6eb6c3a040ff06873891077878bd3040d52c4ea412bcbd0673ebd37a04dc5ad": true,
+    "ef4b5b4196dc03665bac2845f1c9164066bf2e87a309142c2cc0cda47697b5d4": true,
+    "efac6250f647512e0c5fe94be6bed66d557c6862e6bf945b550d7fe7000d9f04": true,
+    "ff8546f35ccff2e21cd24eff571af896fc31fcf85691441334cf269fd2780626": true
+  }
+}

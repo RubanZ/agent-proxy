@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "profiles": [{"id": "local-sing-box", "name": "Локальный sing-box", "endpoint": "http://127.0.0.1:19890"}],
+  "agents": [
+    {"id": "codex", "name": "Codex", "profileID": "local-sing-box", "executable": "", "mode": "guarded"},
+    {"id": "claude", "name": "Claude Code", "profileID": "local-sing-box", "executable": "", "mode": "guarded"},
+    {"id": "agy", "name": "Antigravity", "profileID": "local-sing-box", "executable": "", "mode": "guarded"}
+  ]
+}

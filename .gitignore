@@ -1,0 +1,23 @@
+# Local builds, diagnostics and app bundles
+build/
+artifacts/
+macos/.build/
+.DS_Store
+*.test
+*.dSYM/
+# Runtime state and credentials must never be published
+state.json
+core.sock
+core.lock
+*.command
+.env
+.env.*
+*.pem
+*.key
+auth.json
+credentials.json
+__pycache__/
+*.py[cod]
+desktop/bin/
+desktop/obj/
+*.dpapi

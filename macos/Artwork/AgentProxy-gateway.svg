@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256" color="#FFFFFF" role="img" aria-label="AgentProxy — Шлюз">
+<title>AgentProxy — Шлюз</title>
+<path fill="#277C99" d="M90 0H166C197.1 0 212.7 0 225.4 6.46A55.04 55.04 0 0 1 249.54 30.6C256 43.3 256 58.9 256 90V166C256 197.1 256 212.7 249.54 225.4A55.04 55.04 0 0 1 225.4 249.54C212.7 256 197.1 256 166 256H90C58.9 256 43.3 256 30.6 249.54A55.04 55.04 0 0 1 6.46 225.4C0 212.7 0 197.1 0 166V90C0 58.9 0 43.3 6.46 30.6A55.04 55.04 0 0 1 30.6 6.46C43.3 0 58.9 0 90 0Z"/>
+<g fill="none" stroke="currentColor" stroke-linecap="round">
+  <path d="M185.36 76.37A77.2 77.2 0 1 0 185.36 179.63" stroke-width="30"/>
+  <path d="M154 128H211" stroke-width="23"/>
+  <circle cx="128" cy="128" r="23.5" stroke-width="21"/>
+</g>
+</svg>

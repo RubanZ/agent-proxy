@@ -1,0 +1,122 @@
+name: Desktop verification and packages
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v[0-9]*']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, windows-latest, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_GENERATE_ASPNET_CERTIFICATE: 'false'
+      DOTNET_NOLOGO: '1'
+      AGENTPROXY_TEST_KEYCHAIN: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, node24
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0, node24
+        with:
+          go-version: '1.27.5'
+          cache-dependency-path: core/go.sum
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0, node24
+        if: runner.os != 'macOS'
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0, node24
+        with:
+          python-version: '3.13'
+      - name: Linux desktop dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb libx11-6 libice6 libsm6 libfontconfig1 libglib2.0-0 libgl1 libsecret-tools gnome-keyring dbus-x11
+      - name: Go tests and race detector
+        id: race
+        run: go test -C core -race -count=1 ./...
+      - name: Go vet
+        id: vet
+        run: go vet -C core ./...
+      - name: CI harness regression tests
+        id: harness
+        run: python -m unittest discover -s scripts/ci/tests -v
+      - name: Native GUI and core package
+        id: package
+        env:
+          CLANG_MODULE_CACHE_PATH: ${{ github.workspace }}/build/clang-cache
+        run: python scripts/ci/package.py
+      - name: Verify and extract delivered archive in a new path
+        id: archive
+        run: python scripts/ci/verify_archive.py
+      - name: Private core startup and IPC
+        id: ipc
+        run: python scripts/ci/core_probe.py
+      - name: CLI routing integration
+        id: routing
+        if: runner.os != 'Linux'
+        run: python scripts/ci/integration_smoke.py
+      - name: Linux CLI routing integration
+        id: linux_routing
+        if: runner.os == 'Linux'
+        run: dbus-run-session -- bash -eo pipefail -c 'printf "synthetic-ci-password" | gnome-keyring-daemon --unlock --components=secrets; python scripts/ci/integration_smoke.py'
+      - name: Swift tests and actual macOS UI
+        id: macos_gui
+        if: runner.os == 'macOS'
+        env:
+          CLANG_MODULE_CACHE_PATH: ${{ github.workspace }}/build/clang-cache
+        run: |
+          swift test --package-path macos --disable-sandbox --scratch-path build/swift --cache-path build/spm-cache --config-path build/spm-config --security-path build/spm-security
+          python scripts/ci/macos_smoke.py
+      - name: Actual Windows Fluent UI and core
+        id: windows_gui
+        if: runner.os == 'Windows'
+        run: python scripts/ci/desktop_smoke.py
+      - name: Actual Linux Fluent UI and core
+        id: linux_gui
+        if: runner.os == 'Linux'
+        run: dbus-run-session -- bash -eo pipefail -c 'printf "synthetic-ci-password" | gnome-keyring-daemon --unlock --components=secrets; xvfb-run -a python scripts/ci/desktop_smoke.py'
+      - name: Upload successful packages and checksums
+        id: packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2, node24
+        with:
+          name: AgentProxy-${{ runner.os }}-${{ runner.arch }}-${{ github.run_number }}
+          path: build/packages/*
+          if-no-files-found: error
+          retention-days: 14
+      - name: Record safe outcomes even if build or tests failed
+        if: always()
+        env:
+          CI_JOB_STATUS: ${{ job.status }}
+          # Only outcomes enter runner-visible env; never serialize step outputs.
+          CI_STEPS_JSON: >-
+            {"race":{"outcome":"${{ steps.race.outcome }}"},
+            "vet":{"outcome":"${{ steps.vet.outcome }}"},
+            "harness":{"outcome":"${{ steps.harness.outcome }}"},
+            "package":{"outcome":"${{ steps.package.outcome }}"},
+            "archive":{"outcome":"${{ steps.archive.outcome }}"},
+            "ipc":{"outcome":"${{ steps.ipc.outcome }}"},
+            "routing":{"outcome":"${{ steps.routing.outcome }}"},
+            "linux_routing":{"outcome":"${{ steps.linux_routing.outcome }}"},
+            "macos_gui":{"outcome":"${{ steps.macos_gui.outcome }}"},
+            "windows_gui":{"outcome":"${{ steps.windows_gui.outcome }}"},
+            "linux_gui":{"outcome":"${{ steps.linux_gui.outcome }}"},
+            "packages":{"outcome":"${{ steps.packages.outcome }}"}}
+        run: python scripts/ci/job_summary.py
+      - name: Upload safe smoke diagnostics on success or failure
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2, node24
+        with:
+          name: AgentProxy-evidence-${{ runner.os }}-${{ runner.arch }}-${{ github.run_number }}
+          path: build/ci-evidence/*-smoke.json
+          if-no-files-found: warn
+          retention-days: 14
