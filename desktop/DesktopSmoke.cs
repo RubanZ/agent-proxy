@@ -31,8 +31,13 @@ static class DesktopSmoke
         // Discovery now gates launch actions. CI has no user agents installed:
         // provide a known executable only as a detection stand-in. The smoke
         // never clicks Launch; the later Guard probe must fail before execution.
-        string detectionCLI = OperatingSystem.IsWindows() ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe") : "/bin/sh";
-        var snapshot = await core.Json(["status"]); var config = snapshot["config"]!.AsObject(); config["profiles"]!.AsArray().Add(profile.DeepClone()); foreach (var a in config["agents"]!.AsArray()) { a!["profileID"] = id; a["mode"] = "api"; a["executable"] = detectionCLI; }
+        var snapshot = await core.Json(["status"]); var config = snapshot["config"]!.AsObject(); config["profiles"]!.AsArray().Add(profile.DeepClone()); foreach (var a in config["agents"]!.AsArray()) {
+            // Separate files are intentional: discovery deduplicates aliases.
+            string detectionCLI = Path.Combine(core.DataDirectory, "standin-" + a!["id"] + (OperatingSystem.IsWindows() ? ".exe" : ""));
+            if (OperatingSystem.IsWindows()) File.Copy(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe"), detectionCLI, true);
+            else { File.WriteAllText(detectionCLI, "#!/bin/sh\nexit 0\n"); File.SetUnixFileMode(detectionCLI, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+            a["profileID"] = id; a["mode"] = "api"; a["executable"] = detectionCLI;
+        }
         await core.Call(["config", "set"], config.ToJsonString());
         Phase="secret-store";
         bool secretRoundtrip = false;
