@@ -8,7 +8,8 @@ namespace AgentProxy.Desktop;
 // Synthetic regression scenarios run by the existing isolated native smoke.
 static class ProfileAndAgentSmoke
 {
-    static void Require(bool value, string message) { if (!value) throw new InvalidOperationException(message); }
+    public static int CheckNumber { get; private set; }
+    static void Require(bool value, string message) { CheckNumber++; if (!value) throw new InvalidOperationException(message); }
     static async Task Wait(Func<bool> condition) { for (int i=0;i<100;i++) { if(condition())return; await Task.Delay(40); } throw new InvalidOperationException("Profile/agent smoke timed out"); }
     public static async Task Run(CoreBridge core, MainWindow window)
     {

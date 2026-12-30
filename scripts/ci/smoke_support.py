@@ -36,6 +36,9 @@ def diagnostics(stdout, stderr):
             continue
         if isinstance(value.get("phase"), str) and value["phase"] in phases:
             details["guiPhase"] = value["phase"]
+        check = value.get("regressionCheck")
+        if type(check) is int and 1 <= check <= 200:
+            details["guiCheck"] = check
         if isinstance(value.get("errorClass"), str) and value["errorClass"] in classes:
             details["guiErrorClass"] = value["errorClass"]
     return details
