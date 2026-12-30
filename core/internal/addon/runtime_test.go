@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -21,8 +22,9 @@ func needShell(t *testing.T) {
 
 // runner replaces the service with in-process data; processes are real.
 func testRunner(l *Launch, reports *[]string) *Runner {
+	var mu sync.Mutex // hooks of one event report concurrently
 	return &Runner{Agent: l.Agent, Fetch: func(id, event string) ([]Active, error) { return l.pick(id, event), nil },
-		Report: func(id, message string) { *reports = append(*reports, id+": "+message) }}
+		Report: func(id, message string) { mu.Lock(); defer mu.Unlock(); *reports = append(*reports, id+": "+message) }}
 }
 func codexAddon(t *testing.T, id string, hooks string, extra map[string]string) Active {
 	files := map[string]string{".codex-plugin/plugin.json": `{"name":"` + id + `","hooks":` + hooks + `}`}

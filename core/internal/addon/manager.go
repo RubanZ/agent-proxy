@@ -86,12 +86,13 @@ type Manager struct {
 	failures map[string][]Failure
 	launches map[*Launch]bool
 	damaged  error
+	patience time.Duration // total wait for keys at launch
 }
 
 func base(dir string) string { return filepath.Join(dir, "addons") }
 
 func OpenManager(dir string, secrets SecretStore) *Manager {
-	m := &Manager{dir: dir, secrets: secrets, failures: map[string][]Failure{}, launches: map[*Launch]bool{}}
+	m := &Manager{dir: dir, secrets: secrets, failures: map[string][]Failure{}, launches: map[*Launch]bool{}, patience: 4 * time.Second}
 	raw, e := os.ReadFile(filepath.Join(base(dir), "registry.json"))
 	if e == nil && json.Unmarshal(raw, &m.entries) != nil || e != nil && !os.IsNotExist(e) {
 		m.entries, m.damaged = nil, errors.New("реестр дополнений повреждён, дополнения не подключены")
@@ -569,6 +570,28 @@ func (m *Manager) Launch(agent, project string) *Launch {
 		l.Warnings = append(l.Warnings, m.damaged.Error())
 		return l
 	}
+	// The system storage may ask the user first; the agent must not wait for that.
+	deadline := time.After(m.patience)
+	expired := false
+	keysOf := func(e Entry) (map[string]string, error) {
+		type answer struct {
+			keys map[string]string
+			err  error
+		}
+		slow := errors.New("защищённое хранилище не ответило вовремя")
+		if e.SecretRef != "" && expired {
+			return nil, slow
+		}
+		done := make(chan answer, 1)
+		go func() { keys, err := m.readKeys(e); done <- answer{keys, err} }()
+		select {
+		case a := <-done:
+			return a.keys, a.err
+		case <-deadline:
+			expired = true
+			return nil, slow
+		}
+	}
 	for _, e := range m.entries {
 		if !e.Enabled || !slices.Contains(e.Agents, agent) {
 			continue
@@ -576,7 +599,7 @@ func (m *Manager) Launch(agent, project string) *Launch {
 		if len(e.Projects) > 0 && !slices.ContainsFunc(e.Projects, func(dir string) bool { return within(dir, project) }) {
 			continue
 		}
-		keys, err := m.readKeys(e)
+		keys, err := keysOf(e)
 		root := filepath.Join(base(m.dir), filepath.FromSlash(e.Dir))
 		if err == nil {
 			_, err = os.Stat(root)

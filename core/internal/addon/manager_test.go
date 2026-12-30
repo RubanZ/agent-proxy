@@ -261,3 +261,26 @@ func TestStageRemovesAbandonedDownloads(t *testing.T) {
 		t.Error("abandoned download remains")
 	}
 }
+
+type stuckSecrets struct{ memorySecrets }
+
+func (stuckSecrets) ReadSecret(string) (engine.Credentials, error) { select {} }
+
+func TestStuckStorageDoesNotBlockTheLaunch(t *testing.T) {
+	secrets := memorySecrets{}
+	m := OpenManager(dataDir(t), secrets)
+	install(t, m, newRepo(t, demoFiles))
+	m.Enable("demo", nil, nil)
+	m.SetKey("demo", "ONE", "1")
+	m.secrets, m.patience = stuckSecrets{secrets}, 50*time.Millisecond
+	done := make(chan *Launch, 1)
+	go func() { done <- m.Launch("claude", m.dir) }()
+	select {
+	case l := <-done:
+		if len(l.Addons) != 0 || len(l.Warnings) != 1 {
+			t.Errorf("%+v", l)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a storage prompt blocks the agent")
+	}
+}
