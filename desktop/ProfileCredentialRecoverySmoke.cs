@@ -26,8 +26,8 @@ static class ProfileCredentialRecoverySmoke
             var update = editor.GetVisualDescendants().OfType<CheckBox>().Single();
             update.IsChecked = scenario.Update;
             editor.SmokeSave();
-            await Wait(() => editor.GetVisualDescendants().OfType<Button>().Any(b => b.Content?.ToString() == "Сверить с ядром" && b.IsVisible));
-            Click(editor, "Сверить с ядром");
+            await Wait(() => editor.GetVisualDescendants().OfType<Button>().Any(b => b.Content?.ToString() == "Сверить с AgentProxy" && b.IsVisible));
+            Click(editor, "Сверить с AgentProxy");
             await Wait(() => editor.GetVisualDescendants().OfType<Button>().Any(b => b.Content?.ToString() == "Продолжить редактирование с этой версией" && b.IsVisible));
             Require(posts == 1 && comparisons == 1 && !dialog.IsCompleted, "Comparison replayed or confirmed the unknown save");
             Click(editor, "Продолжить редактирование с этой версией");
