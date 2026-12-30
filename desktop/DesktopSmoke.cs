@@ -15,8 +15,7 @@ static class DesktopSmoke
     public static async Task Run(CoreBridge core, MainWindow window, StackPanel page)
     {
         if (Environment.GetEnvironmentVariable("AGENTPROXY_DEV_SMOKE") != "1") throw new InvalidOperationException();
-        TokenUsageSummaryTests.Run();
-        KernelPresentationTests.Run();
+        await NativeUiTests.Run();
         using var upstream = new TcpListener(IPAddress.Loopback, 0); upstream.Start(); using var stop = new CancellationTokenSource(); int proxyPort = ((IPEndPoint)upstream.LocalEndpoint).Port;
         var serving = Task.Run(async () => { while (!stop.IsCancellationRequested) { try { var socket = await upstream.AcceptTcpClientAsync(stop.Token); _ = Task.Run(async () => { using (socket) { var stream = socket.GetStream(); using var reader = new StreamReader(stream, Encoding.ASCII, false, 1024, true); string? line; do { line = await reader.ReadLineAsync(); } while (!string.IsNullOrEmpty(line)); await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection Established\r\n\r\n")); do { line = await reader.ReadLineAsync(); } while (!string.IsNullOrEmpty(line)); await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nvia-proxy")); } }); } catch (OperationCanceledException) { break; } } });
         string id = "smoke-" + Guid.NewGuid().ToString("N");secretId=id;
@@ -29,7 +28,16 @@ static class DesktopSmoke
         editor.SmokeServerChange();
         Phase="editor-invalid";
         await editor.SmokeInvalid();Phase="editor-anonymous"; await editor.SmokePaste($"http://127.0.0.1:{proxyPort}", "", "", "127.0.0.1"); await editor.SmokePaste($"http://u%C3%BCser%2540:p%3A%40%252F%F0%9F%94%90@127.0.0.1:{proxyPort}","uüser%40","p:@%2F🔐","127.0.0.1");editor.SmokeSave(); var profile = await dialog ?? throw new InvalidOperationException(); profile["id"] = id;var parsedCredentials=profile["credentials"]!.DeepClone(); profile.Remove("credentials");
-        var snapshot = await core.Json(["status"]); var config = snapshot["config"]!.AsObject(); config["profiles"]!.AsArray().Add(profile.DeepClone()); foreach (var a in config["agents"]!.AsArray()) { a!["profileID"] = id; a["mode"] = "api"; }
+        // Discovery now gates launch actions. CI has no user agents installed:
+        // provide a known executable only as a detection stand-in. The smoke
+        // never clicks Launch; the later Guard probe must fail before execution.
+        var snapshot = await core.Json(["status"]); var config = snapshot["config"]!.AsObject(); config["profiles"]!.AsArray().Add(profile.DeepClone()); foreach (var a in config["agents"]!.AsArray()) {
+            // Separate files are intentional: discovery deduplicates aliases.
+            string detectionCLI = Path.Combine(core.DataDirectory, "standin-" + a!["id"] + (OperatingSystem.IsWindows() ? ".exe" : ""));
+            if (OperatingSystem.IsWindows()) File.Copy(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe"), detectionCLI, true);
+            else { File.WriteAllText(detectionCLI, "#!/bin/sh\nexit 0\n"); File.SetUnixFileMode(detectionCLI, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+            a["profileID"] = id; a["mode"] = "api"; a["executable"] = detectionCLI;
+        }
         await core.Call(["config", "set"], config.ToJsonString());
         Phase="secret-store";
         bool secretRoundtrip = false;

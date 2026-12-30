@@ -12,7 +12,8 @@ struct AgentConfig: Codable, Identifiable, Equatable, Hashable, Sendable {
     var executable: String
     var mode: String
     var symbol: String { switch id { case "codex": "terminal.fill"; case "claude": "asterisk"; default: "sparkles" } }
-    var modeTitle: String { switch mode { case "guarded": "Sandbox"; case "strict": "Строгий · заблокирован"; default: "Только API" } }
+    var modeTitle: String { switch mode { case "guarded": "Sandbox дерева процессов"; case "strict": "Строгий · заблокирован"; case "api": "Только API"; default: "Неизвестный режим · запуск заблокирован" } }
+    var launchModeAvailable: Bool { mode == "guarded" || mode == "api" }
 }
 struct Configuration: Codable, Equatable, Sendable {
     var version: Int = 1
@@ -26,6 +27,17 @@ struct Session: Codable, Identifiable, Sendable {
     let mode: String
     let started: String
     let failures: Int
+    var agentTitle: String { switch agent { case "codex": "Codex"; case "claude": "Claude Code"; case "agy": "Antigravity"; default: agent } }
+    var modeTitle: String { switch mode { case "api": "Только API"; case "guarded": "Sandbox дерева процессов"; case "strict": "Строгий режим"; default: "Режим неизвестен" } }
+    func startedLabel(locale: Locale = Locale(identifier: "ru_RU"), timeZone: TimeZone = .current) -> String {
+        let parser = ISO8601DateFormatter()
+        var date = parser.date(from: started)
+        if date == nil { parser.formatOptions.insert(.withFractionalSeconds); date = parser.date(from: started) }
+        guard let date else { return "Время неизвестно" }
+        let formatter = DateFormatter(); formatter.locale = locale; formatter.timeZone = timeZone
+        formatter.dateStyle = .medium; formatter.timeStyle = .short
+        return formatter.string(from: date)
+    }
 }
 struct TokenCounts: Codable, Sendable {
     let input: Int64

@@ -20,4 +20,6 @@ __pycache__/
 *.py[cod]
 desktop/bin/
 desktop/obj/
+scripts/native-ui/bin/
+scripts/native-ui/obj/
 *.dpapi

@@ -1,6 +1,6 @@
 import SwiftUI
 
-private let accent = Color.teal
+private let accent = Color.accentColor
 struct ContentView: View {
     @EnvironmentObject var model: AppModel
     @State private var stopConfirmation = false
@@ -18,6 +18,7 @@ struct ContentView: View {
                     navigationLabel("Дополнения", "puzzlepiece.extension").tag("addons")
                     navigationLabel("Токены", "chart.bar.xaxis").tag("usage")
                     navigationLabel("Защита", "lock.shield").tag("protection")
+                    navigationLabel("Быстрый запуск", "play").tag("quick")
                 }.listStyle(.sidebar)
                 VStack(alignment: .leading, spacing: 7) {
                     Label(model.running ? "AgentProxy работает" : "AgentProxy остановлен", systemImage: model.running ? "circle.fill" : "pause.circle").font(.caption.weight(.medium)).foregroundStyle(model.running ? accent : .secondary)
@@ -34,6 +35,7 @@ struct ContentView: View {
                     VStack(alignment: .leading, spacing: 24) {
                         switch model.selection {
                         case "agents": AgentsView()
+                        case "quick": QuickLaunchView()
                         case "proxies": ProxiesView()
                         case "usage": UsageView()
                         case "protection": ProtectionView()
@@ -64,133 +66,168 @@ struct ContentView: View {
 }
 struct PageTitle: View {
     let title: String; let subtitle: String
-    var body: some View { VStack(alignment: .leading, spacing: 8) { Text(title).font(.largeTitle.weight(.bold)); Text(subtitle).font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } }
+    var body: some View { VStack(alignment: .leading, spacing: 8) { Text(title).font(.title.weight(.semibold)); Text(subtitle).font(.body).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) } }
 }
 struct Surface<Content: View>: View {
     @ViewBuilder var content: Content
-    var body: some View { VStack(alignment: .leading, spacing: 16) { content }.padding(20).frame(maxWidth: .infinity, alignment: .leading).background(.background, in: RoundedRectangle(cornerRadius: 16)).overlay(RoundedRectangle(cornerRadius: 16).stroke(.quaternary)) }
+    var body: some View { VStack(alignment: .leading, spacing: 12) { content }.padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading) }
 }
 struct OverviewView: View {
     @EnvironmentObject var model: AppModel
-    var tokenUsage: TokenUsageSummary { TokenUsageSummary(rows: model.snapshot?.usage ?? []) }
     var body: some View {
-        PageTitle(title: "Каждому агенту — свой маршрут", subtitle: "Запускайте рабочие CLI через выбранные прокси и следите за их использованием в одном месте.")
-        HStack(spacing: 14) {
-            metric("Активные сессии", value: "\(model.activeCount)", symbol: "arrow.triangle.branch")
-            metric("Прокси-профили", value: "\(model.config.profiles.count)", symbol: "network")
-            metric("Расход токенов", value: tokenUsage.value, symbol: "chart.bar", detail: tokenUsage.detail, exact: tokenUsage.exact)
-        }
+        PageTitle(title: "Агенты", subtitle: "Назначения для следующего запуска. Открытые сессии сохраняют прежние маршруты.")
         if !model.running {
-            Surface { Label("AgentProxy остановлен", systemImage: "pause.circle").font(.title3.weight(.semibold)); Text("Запустите AgentProxy, чтобы настраивать профили и открывать управляемые сессии.").foregroundStyle(.secondary); Button("Запустить AgentProxy") { Task { await model.start() } }.buttonStyle(.borderedProminent).disabled(model.busy) }
-        } else if model.config.profiles.isEmpty {
-            Surface { Label("Начните с прокси", systemImage: "plus.circle").font(.title3.weight(.semibold)); Text("Добавьте прокси или одиночную ссылку подключения. Для VLESS, Trojan, SS, VMess, Hysteria2 и TUIC установите ядро sing-box в разделе «Прокси».").foregroundStyle(.secondary); Button("Добавить первый профиль") { model.selection = "proxies" }.buttonStyle(.borderedProminent) }
+            Label("AgentProxy остановлен. Запустите службу кнопкой на панели инструментов.", systemImage: "pause.circle")
         }
-        HStack { Text("Ваши агенты").font(.title2.weight(.semibold)); Spacer(); Button("Настроить") { model.selection = "agents" } }
-        if model.visibleAgents.isEmpty { Surface { Text(model.agentsEmptyMessage).foregroundStyle(.secondary); Text("Откройте «Настроить», чтобы обновить список или вернуть скрытых агентов.").font(.callout).foregroundStyle(.secondary) } }
-        ForEach(model.visibleAgents) { installed in
-            Surface {
-                HStack(spacing: 14) {
-                    Image(systemName: installed.symbol).font(.title2).foregroundStyle(accent).frame(width: 42, height: 42).background(accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 11))
-                    VStack(alignment: .leading, spacing: 5) { Text(installed.name).font(.headline); Text(installed.managed ? (model.config.profiles.first(where: { $0.id == model.config.agents.first(where: { $0.id == installed.id })?.profileID })?.name ?? "Прокси не выбран") : installed.reason).font(.callout).foregroundStyle(.secondary) }
-                    Spacer()
-                    if installed.managed, let agent = model.config.agents.first(where: { $0.id == installed.id }) {
-                    Text(agent.modeTitle).font(.caption).padding(.horizontal, 10).padding(.vertical, 6).background(.quaternary, in: Capsule())
-                    Button("Открыть", systemImage: "arrow.up.right") { Task { await model.launch(agent) } }.disabled(!model.running || agent.profileID.isEmpty || agent.mode == "strict" || model.busy).help("Открыть \(agent.name) в Terminal")
+        if model.config.profiles.isEmpty {
+            Button("Добавить прокси-профиль") { model.selection = "proxies" }
+            Text("Для ссылок VLESS, Trojan, SS, VMess, Hysteria2 и TUIC требуется sing-box.").foregroundStyle(.secondary)
+        }
+        if model.visibleAgents.isEmpty {
+            Text(model.agentsEmptyMessage)
+            Button("Найти и настроить агентов") { model.selection = "agents" }
+        } else {
+            Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 14) {
+                GridRow {
+                    Text("Агент"); Text("Профиль"); Text("Защита"); Text("Действия")
+                }.font(.callout.weight(.medium)).foregroundStyle(.secondary)
+                Divider()
+                ForEach(model.visibleAgents) { installed in
+                    GridRow(alignment: .top) {
+                        Label(installed.name, systemImage: installed.symbol).fontWeight(.medium)
+                        if let agent = model.config.agents.first(where: { $0.id == installed.id }), installed.managed {
+                            Text(model.config.profiles.first(where: { $0.id == agent.profileID })?.name ?? "Не выбран")
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(agent.modeTitle)
+                                if model.routeDrafts.isDirty(agent) { Text("Есть черновик").font(.caption).foregroundStyle(.secondary) }
+                            }
+                            HStack {
+                                Button("Маршрут") { model.selectedAgentID = agent.id; model.selection = "agents" }
+                                    .accessibilityLabel("Маршрут \(agent.name)")
+                                Button("Открыть") { Task { await model.launch(agent) } }
+                                    .disabled(!model.quickLaunchItems.contains { $0.id == agent.id && $0.enabled })
+                                    .accessibilityLabel("Открыть \(agent.name)")
+                            }
+                        } else {
+                            Text("—"); Text(installed.reason).foregroundStyle(.secondary); Text("Запуск недоступен")
+                        }
                     }
+                    Divider()
                 }
-            }
+            }.textSelection(.enabled)
         }
-        AddonsOverview()
+        HStack {
+            Button("Дополнения", systemImage: "puzzlepiece.extension") { model.openAddons() }
+            Button("Быстрый запуск", systemImage: "terminal") { model.selection = "quick" }
+        }
+        Text("Текущие сессии").font(.headline)
         if let sessions = model.snapshot?.sessions, !sessions.isEmpty {
-            Text("Сейчас работают").font(.title2.weight(.semibold))
             ForEach(sessions) { session in
-                Surface { HStack { Label(session.agent, systemImage: session.failures > 0 ? "exclamationmark.triangle" : "circle.fill").foregroundStyle(session.failures > 0 ? .orange : accent); Text(session.profile).foregroundStyle(.secondary); Spacer(); Text(session.failures > 0 ? "Ошибок прокси: \(session.failures)" : "Маршрут открыт").font(.caption) } }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("\(session.agentTitle) · профиль сессии: \(session.profile) · \(session.modeTitle)")
+                    Text("Начало: \(session.startedLabel()) · ошибок прокси: \(session.failures)").font(.caption).foregroundStyle(.secondary)
+                }.textSelection(.enabled)
             }
-        }
-        Label("Защита действует для управляемых запусков. Сеть остальных приложений не меняется.", systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
-    }
-    func metric(_ title: String, value: String, symbol: String, detail: String? = nil, exact: String? = nil) -> some View {
-        Surface {
-            Image(systemName: symbol).foregroundStyle(accent).frame(height: 16)
-            Text(value).font(.title2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.5).frame(height: 24, alignment: .leading).help(exact ?? value).accessibilityLabel(exact ?? value)
-            Text(title).font(.caption).foregroundStyle(.secondary).lineLimit(1).frame(height: 14, alignment: .leading)
-            Text(detail ?? " ").font(.caption2).foregroundStyle(.secondary).lineLimit(1).frame(height: 14, alignment: .leading).accessibilityHidden(detail?.isEmpty != false)
-        }
+        } else { Text("Активных сессий нет.").foregroundStyle(.secondary) }
+        let usage = TokenUsageSummary(rows: model.snapshot?.usage ?? [])
+        Text("Профилей: \(model.config.profiles.count) · сессий: \(model.activeCount) · токены: \(usage.value)")
+            .font(.callout).foregroundStyle(.secondary).help(usage.exact)
+        Text("Защита действует для управляемых запусков. Сеть остальных приложений не меняется.").font(.callout).foregroundStyle(.secondary)
     }
 }
 struct AgentsView: View {
     @EnvironmentObject var model: AppModel
+    var selected: AgentConfig? { model.config.agents.first { $0.id == model.selectedAgentID } ?? model.config.agents.first }
     var body: some View {
-        PageTitle(title: "Агенты", subtitle: "Отдельный прокси и режим защиты для каждого CLI. Сохранённые изменения действуют на новые сессии.")
+        PageTitle(title: "Агенты", subtitle: "Выберите агента для настройки следующего запуска.")
+        Picker("Агент", selection: $model.selectedAgentID) {
+            ForEach(model.config.agents) { Text($0.name).tag($0.id) }
+        }
+        Text("При переключении черновик остаётся у своего агента. Запуск доступен после сохранения или отмены.").font(.callout).foregroundStyle(.secondary)
+        if let selected { AgentEditor(saved: selected) }
+        Divider()
         HStack {
-            Text("Установлено: \(model.installedAgents.count)").font(.headline)
+            Text("Обнаружение и видимость").font(.headline)
             Spacer()
             Button("Обновить список", systemImage: "arrow.clockwise") { Task { await model.refreshAgents() } }.disabled(model.busy)
         }
-        Text("Переключатели меняют видимость в меню и на главной. Программы, профили, история и активные сессии сохраняются.").font(.callout).foregroundStyle(.secondary)
-        if model.installedAgents.isEmpty { Surface { Text(model.agentsEmptyMessage); Text("Установите агента или укажите путь к нему, затем нажмите «Обновить список».").foregroundStyle(.secondary) } }
+        if model.installedAgents.isEmpty { Text(model.agentsEmptyMessage) }
         ForEach(model.installedAgents) { installed in
-            Surface {
+            VStack(alignment: .leading, spacing: 6) {
                 Toggle(isOn: Binding(get: { !model.hiddenAgents.contains(installed.id) }, set: { model.setAgentVisible(installed.id, $0) })) {
-                    Label(installed.name, systemImage: installed.symbol).font(.headline)
-                }.toggleStyle(.switch).accessibilityLabel("Показывать \(installed.name)")
-                Text(installed.path).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-                if !installed.managed { Text(installed.reason).font(.callout).foregroundStyle(.secondary) }
-                if let agent = model.config.agents.first(where: { $0.id == installed.id }) {
-                    DisclosureGroup("Маршрут и защита") { AgentEditor(agent: agent).id(agent) }
-                }
+                    Label(installed.name, systemImage: installed.symbol)
+                }.toggleStyle(.checkbox).accessibilityLabel("Показывать \(installed.name)")
+                Text(installed.path).font(.callout.monospaced()).textSelection(.enabled)
+                if !installed.managed { Text(installed.reason).foregroundStyle(.secondary) }
             }
         }
-        let missing = model.config.agents.filter { configured in !model.installedAgents.contains(where: { $0.id == configured.id }) }
-        if !missing.isEmpty {
-            DisclosureGroup("Не найдено · указать исходный CLI") {
-                ForEach(missing) { agent in AgentEditor(agent: agent).id(agent) }
-            }
-        }
-        Surface {
-            Label("Запуск из терминала", systemImage: "terminal").font(.headline)
-            let available = model.quickLaunchItems.filter { $0.enabled }
-            if available.isEmpty {
-                Text("Установите CLI, включите агента и назначьте ему прокси-профиль.").foregroundStyle(.secondary)
-            } else {
-                Text("Скопируйте команду в терминал проекта. В буфере обмена будет полный путь к приложению.").foregroundStyle(.secondary)
-                ForEach(available) { item in
-                    HStack {
-                        Text("\(AppIdentity.cliName) \(item.id)").font(.body.monospaced()).textSelection(.enabled)
-                        Spacer()
-                        Button("Скопировать команду", systemImage: "doc.on.doc") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(model.bridge.terminalCommand(agent: item.id), forType: .string)
-                            model.notice = "Команда для \(item.agent?.name ?? item.id) скопирована"
-                        }
-                        .accessibilityLabel("Скопировать команду для \(item.agent?.name ?? item.id)")
-                    }
-                }
-            }
-            AddonsTerminalHint()
-            Text("При запуске действуют сохранённые профиль и режим защиты. Скрытие агента не ограничивает ручные команды.").font(.callout).foregroundStyle(.secondary)
-        }
+        Text("Видимость меняет только меню и обзор; CLI, профили и сессии сохраняются.").font(.callout).foregroundStyle(.secondary)
     }
 }
 struct AgentEditor: View {
     @EnvironmentObject var model: AppModel
-    @State var agent: AgentConfig
+    let saved: AgentConfig
+    var draft: AgentConfig { model.routeDrafts.value(for: saved) }
+    var dirty: Bool { model.routeDrafts.isDirty(saved) }
+    func field(_ key: WritableKeyPath<AgentConfig, String>) -> Binding<String> {
+        Binding(get: { draft[keyPath: key] }, set: { value in var next = draft; next[keyPath: key] = value; model.routeDrafts.set(next, relativeTo: saved) })
+    }
     var body: some View {
-        Surface {
-            HStack { Label(agent.name, systemImage: agent.symbol).font(.title3.weight(.semibold)); Spacer(); Text(agent.modeTitle).font(.caption).foregroundStyle(.secondary) }
-            Picker("Прокси-профиль", selection: $agent.profileID) { Text("Выберите профиль").tag(""); ForEach(model.config.profiles) { Text($0.name).tag($0.id) } }
-            Picker("Защита запуска", selection: $agent.mode) { Text("Sandbox дерева процессов").tag("guarded"); Text("Только проксирование API").tag("api"); Text("Строгий · требуется Network Extension").tag("strict") }
-            if agent.mode == "api" { Label("Дочерние команды могут обращаться напрямую. Этот режим не запрещает обход прокси.", systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange) }
-            if agent.mode == "strict" { Label("Запуск заблокирован: системная защита не подтверждена.", systemImage: "lock.fill").font(.callout).foregroundStyle(.orange) }
-            TextField("Абсолютный путь к исходному CLI", text: $agent.executable).textFieldStyle(.roundedBorder).accessibilityLabel("Путь CLI \(agent.name)")
-            if let found = model.discovery[agent.id], found.hasPrefix("/") { Button("Использовать найденный CLI") { agent.executable = found }.font(.caption).help(found) }
+        VStack(alignment: .leading, spacing: 14) {
+            Text(saved.name).font(.title2.weight(.semibold))
+            Text("Сохранено: \(model.config.profiles.first(where: { $0.id == saved.profileID })?.name ?? "Профиль не выбран") · \(saved.modeTitle)")
+                .textSelection(.enabled)
+            Picker("Прокси-профиль", selection: field(\.profileID)) {
+                Text("Не выбран").tag("")
+                ForEach(model.config.profiles) { Text($0.name).tag($0.id) }
+            }
+            Picker("Защита запуска", selection: field(\.mode)) {
+                Text("Sandbox дерева процессов").tag("guarded")
+                Text("Только API").tag("api")
+                Text("Strict — запуск заблокирован").tag("strict")
+            }
+            if draft.mode == "api" { Label("Дочерние команды могут обращаться напрямую. Режим не запрещает обход прокси.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+            if draft.mode == "strict" { Label("Запуск заблокирован: системная защита не подтверждена.", systemImage: "lock.fill").foregroundStyle(.orange) }
+            TextField("Абсолютный путь к исходному CLI", text: field(\.executable)).textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Путь CLI \(saved.name)")
+            if let found = model.discovery[saved.id], found.hasPrefix("/") {
+                Text("Найден: \(found)").font(.callout.monospaced()).textSelection(.enabled)
+                Button("Использовать найденный CLI") { field(\.executable).wrappedValue = found }
+            }
+            if dirty { Text("Для нового запуска: сохраните или отмените изменения. Открытые сессии не изменятся.").foregroundStyle(.secondary) }
             HStack {
-                Button("Сохранить") { Task { await model.saveAgent(agent) } }.buttonStyle(.borderedProminent)
-                Button("Проверить прокси") { Task { await model.check(agent) } }.disabled(agent.profileID.isEmpty || model.config.agents.first(where: { $0.id == agent.id }) != agent)
+                Button("Сохранить") { Task { await model.saveAgent(draft) } }.buttonStyle(.borderedProminent).disabled(!dirty)
+                Button("Отменить изменения") { model.routeDrafts.cancel(saved.id) }.disabled(!dirty)
                 Spacer()
-                Button("Открыть в Terminal", systemImage: "terminal") { Task { await model.launch(agent) } }.disabled(agent.profileID.isEmpty || agent.mode == "strict" || model.config.agents.first(where: { $0.id == agent.id }) != agent || !model.visibleAgents.contains(where: { $0.id == agent.id && $0.managed }))
-            }.disabled(model.busy || !model.running)
+                Button("Проверить прокси") { Task { await model.check(saved) } }.disabled(dirty || saved.profileID.isEmpty)
+                Button("Открыть в Terminal", systemImage: "terminal") { Task { await model.launch(saved) } }
+                    .disabled(dirty || !model.quickLaunchItems.contains { $0.id == saved.id && $0.enabled })
+            }
+        }.disabled(model.busy || !model.running)
+    }
+}
+struct QuickLaunchView: View {
+    @EnvironmentObject var model: AppModel
+    var body: some View {
+        PageTitle(title: "Быстрый запуск", subtitle: "Сохранённые профиль и защита применяются к новой сессии.")
+        ForEach(model.quickLaunchItems) { item in
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(item.agent?.name ?? item.id).font(.headline)
+                    Spacer()
+                    if let agent = item.agent { Button("Открыть в Terminal") { Task { await model.launch(agent) } }.disabled(!item.enabled) }
+                }
+                Text(model.bridge.terminalCommand(agent: item.id)).font(.callout.monospaced()).textSelection(.enabled)
+                Button("Скопировать команду", systemImage: "doc.on.doc") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(model.bridge.terminalCommand(agent: item.id), forType: .string)
+                    model.notice = "Команда для \(item.agent?.name ?? item.id) скопирована"
+                }.accessibilityLabel("Скопировать команду для \(item.agent?.name ?? item.id)")
+            }
         }
+        Text("Открытие Terminal не выбирает рабочую папку. Выполните команду в каталоге проекта. Для дополнений с ограничением по папкам команда перехода есть в карточке.").foregroundStyle(.secondary)
+        Button("Настроить дополнения") { model.openAddons() }
+        AddonsTerminalHint()
     }
 }
 struct ProxiesView: View {

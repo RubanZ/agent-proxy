@@ -1,0 +1,376 @@
+{
+  "addon": {
+    "agents": [
+      "claude",
+      "codex"
+    ],
+    "commit": "8bfbbf6ced8ab03edb166c702eaf60734776449b",
+    "components": [
+      {
+        "kind": "hook",
+        "title": "SessionStart",
+        "detail": "sh hooks/start.sh",
+        "agents": [
+          "claude",
+          "codex"
+        ],
+        "fact": "[claude, codex] хук SessionStart: sh hooks/start.sh"
+      },
+      {
+        "kind": "mcp",
+        "title": "workspace",
+        "detail": "npx -y @fixture/helper@1 --long-argument full-visible-command TOKEN=${FIXTURE_TOKEN}",
+        "agents": [
+          "claude",
+          "codex"
+        ],
+        "unpinned": true,
+        "fact": "[claude, codex] сервер MCP workspace: npx -y @fixture/helper@1 --long-argument full-visible-command TOKEN=${FIXTURE_TOKEN} — ⚠ скачивает код в обход закреплённого коммита"
+      },
+      {
+        "kind": "skill",
+        "title": "notes",
+        "detail": "Заметки проекта",
+        "agents": [
+          "claude",
+          "codex"
+        ],
+        "fact": "[claude, codex] навык notes: Заметки проекта"
+      }
+    ],
+    "digest": "aebd35af4a9b9755628e3b5520aee04b56243f9479b96b9457d0371494c5fa96",
+    "dir": "pkg/fixture-helper/aebd35af4a9b9755-pt54qp/src",
+    "duplicates": [
+      "claude"
+    ],
+    "enabled": false,
+    "facts": [
+      "[claude, codex] хук SessionStart: sh hooks/start.sh",
+      "[claude, codex] сервер MCP workspace: npx -y @fixture/helper@1 --long-argument full-visible-command TOKEN=${FIXTURE_TOKEN} — ⚠ скачивает код в обход закреплённого коммита",
+      "[claude, codex] навык notes: Заметки проекта"
+    ],
+    "id": "fixture-helper",
+    "installed": "2026-12-30T14:20:59Z",
+    "missingKeys": [
+      "FIXTURE_TOKEN"
+    ],
+    "projects": [
+      "/fixture/project one",
+      "/fixture/project two"
+    ],
+    "spec": {
+      "claude": {
+        "format": "claude",
+        "hooks": [
+          {
+            "command": "sh hooks/start.sh",
+            "event": "SessionStart"
+          }
+        ],
+        "servers": [
+          {
+            "args": [
+              "-y",
+              "@fixture/helper@1",
+              "--long-argument",
+              "full-visible-command"
+            ],
+            "command": "npx",
+            "env": {
+              "TOKEN": "${FIXTURE_TOKEN}"
+            },
+            "name": "workspace",
+            "type": "stdio"
+          }
+        ],
+        "skills": [
+          {
+            "description": "Заметки проекта",
+            "name": "notes",
+            "path": "skills/notes"
+          }
+        ]
+      },
+      "codex": {
+        "format": "claude",
+        "hooks": [
+          {
+            "command": "sh hooks/start.sh",
+            "event": "SessionStart"
+          }
+        ],
+        "servers": [
+          {
+            "args": [
+              "-y",
+              "@fixture/helper@1",
+              "--long-argument",
+              "full-visible-command"
+            ],
+            "command": "npx",
+            "env": {
+              "TOKEN": "${FIXTURE_TOKEN}"
+            },
+            "name": "workspace",
+            "type": "stdio"
+          }
+        ],
+        "skills": [
+          {
+            "description": "Заметки проекта",
+            "name": "notes",
+            "path": "skills/notes"
+          }
+        ]
+      },
+      "description": "Изолированная проверка интерфейса",
+      "keys": [
+        {
+          "name": "FIXTURE_TOKEN",
+          "required": true,
+          "secret": true
+        }
+      ],
+      "name": "fixture-helper",
+      "version": "1.0"
+    },
+    "url": "file:///fixture/helper"
+  },
+  "discovered": [
+    {
+      "command": "claude",
+      "id": "claude",
+      "managed": true,
+      "name": "Claude Code",
+      "path": "/fixture/claude",
+      "reason": ""
+    },
+    {
+      "command": "codex",
+      "id": "codex",
+      "managed": true,
+      "name": "Codex",
+      "path": "/fixture/codex",
+      "reason": ""
+    },
+    {
+      "command": "agy",
+      "id": "agy",
+      "managed": true,
+      "name": "Antigravity",
+      "path": "/fixture/agy",
+      "reason": ""
+    },
+    {
+      "command": "gemini",
+      "id": "gemini",
+      "managed": false,
+      "name": "Gemini",
+      "path": "/fixture/gemini",
+      "reason": "Маршрут этого CLI не поддерживается"
+    }
+  ],
+  "fileOnlyPreview": {
+    "commit": "279dacd5f566f226e1095fce8be472c977d33541",
+    "components": [
+      {
+        "agents": [
+          "claude",
+          "codex"
+        ],
+        "detail": "sh hooks/start.sh",
+        "fact": "[claude, codex] хук SessionStart: sh hooks/start.sh",
+        "kind": "hook",
+        "title": "SessionStart"
+      },
+      {
+        "agents": [
+          "claude",
+          "codex"
+        ],
+        "detail": "npx -y @fixture/helper@2 --long-argument full-visible-command TOKEN=${FIXTURE_TOKEN}",
+        "fact": "[claude, codex] сервер MCP workspace: npx -y @fixture/helper@2 --long-argument full-visible-command TOKEN=${FIXTURE_TOKEN} — ⚠ скачивает код в обход закреплённого коммита",
+        "kind": "mcp",
+        "title": "workspace",
+        "unpinned": true
+      },
+      {
+        "agents": [
+          "claude",
+          "codex"
+        ],
+        "detail": "Заметки проекта",
+        "fact": "[claude, codex] навык notes: Заметки проекта",
+        "kind": "skill",
+        "title": "notes"
+      }
+    ],
+    "description": "Изолированная проверка интерфейса",
+    "digest": "73fe024eaec8645226b97b0bada4264f6d46b3ddf3437bc65b467bcd2dc6507f",
+    "facts": [
+      "[claude, codex] хук SessionStart: sh hooks/start.sh",
+      "[claude, codex] сервер MCP workspace: npx -y @fixture/helper@2 --long-argument full-visible-command TOKEN=${FIXTURE_TOKEN} — ⚠ скачивает код в обход закреплённого коммита",
+      "[claude, codex] навык notes: Заметки проекта"
+    ],
+    "files": [
+      "~ hooks/start.sh"
+    ],
+    "id": "fixture-helper",
+    "keys": [
+      {
+        "name": "FIXTURE_TOKEN",
+        "required": true,
+        "secret": true
+      }
+    ],
+    "previousCommit": "55a4b9c9b37059cf690fb04a0476ba666e036d8d",
+    "risk": "Дополнение выполняет чужой код с правами вашего пользователя и может читать ваши файлы. Sandbox на Mac ограничивает только сеть, на Windows и Linux его нет.",
+    "url": "file:///fixture/helper",
+    "version": "2.0"
+  },
+  "fixtureProvenance": "Generated by TestNativeUIUpdateContract from actual Stage, Spec.Components and Facts using a local temporary Git repository; URL/project display aliases normalized; no add-on code executed",
+  "preview": {
+    "added": [
+      "[claude, codex] сервер MCP workspace: npx -y @fixture/helper@2 --long-argument full-visible-command TOKEN=${FIXTURE_TOKEN} — ⚠ скачивает код в обход закреплённого коммита"
+    ],
+    "commit": "55a4b9c9b37059cf690fb04a0476ba666e036d8d",
+    "components": [
+      {
+        "agents": [
+          "claude",
+          "codex"
+        ],
+        "detail": "sh hooks/start.sh",
+        "fact": "[claude, codex] хук SessionStart: sh hooks/start.sh",
+        "kind": "hook",
+        "title": "SessionStart"
+      },
+      {
+        "agents": [
+          "claude",
+          "codex"
+        ],
+        "detail": "npx -y @fixture/helper@2 --long-argument full-visible-command TOKEN=${FIXTURE_TOKEN}",
+        "fact": "[claude, codex] сервер MCP workspace: npx -y @fixture/helper@2 --long-argument full-visible-command TOKEN=${FIXTURE_TOKEN} — ⚠ скачивает код в обход закреплённого коммита",
+        "kind": "mcp",
+        "title": "workspace",
+        "unpinned": true
+      },
+      {
+        "agents": [
+          "claude",
+          "codex"
+        ],
+        "detail": "Заметки проекта",
+        "fact": "[claude, codex] навык notes: Заметки проекта",
+        "kind": "skill",
+        "title": "notes"
+      }
+    ],
+    "description": "Изолированная проверка интерфейса",
+    "digest": "14f0a4feeebe6de9fabe45f2882d9b4e2381e338003eeba16b7ef2b40e849c2f",
+    "facts": [
+      "[claude, codex] хук SessionStart: sh hooks/start.sh",
+      "[claude, codex] сервер MCP workspace: npx -y @fixture/helper@2 --long-argument full-visible-command TOKEN=${FIXTURE_TOKEN} — ⚠ скачивает код в обход закреплённого коммита",
+      "[claude, codex] навык notes: Заметки проекта"
+    ],
+    "files": [
+      "~ .claude-plugin/plugin.json",
+      "~ .mcp.json"
+    ],
+    "id": "fixture-helper",
+    "keys": [
+      {
+        "name": "FIXTURE_TOKEN",
+        "required": true,
+        "secret": true
+      }
+    ],
+    "previousCommit": "8bfbbf6ced8ab03edb166c702eaf60734776449b",
+    "removed": [
+      "[claude, codex] сервер MCP workspace: npx -y @fixture/helper@1 --long-argument full-visible-command TOKEN=${FIXTURE_TOKEN} — ⚠ скачивает код в обход закреплённого коммита"
+    ],
+    "risk": "Дополнение выполняет чужой код с правами вашего пользователя и может читать ваши файлы. Sandbox на Mac ограничивает только сеть, на Windows и Linux его нет.",
+    "url": "file:///fixture/helper",
+    "version": "2.0"
+  },
+  "snapshot": {
+    "addonVersion": 1,
+    "bypass": {
+      "localhost": true,
+      "privateNetworks": false,
+      "rules": []
+    },
+    "config": {
+      "agents": [
+        {
+          "executable": "/fixture/claude",
+          "id": "claude",
+          "mode": "guarded",
+          "name": "Claude Code",
+          "profileID": "personal"
+        },
+        {
+          "executable": "/fixture/codex",
+          "id": "codex",
+          "mode": "api",
+          "name": "Codex",
+          "profileID": "work"
+        },
+        {
+          "executable": "/fixture/agy",
+          "id": "agy",
+          "mode": "strict",
+          "name": "Antigravity",
+          "profileID": "work"
+        }
+      ],
+      "profiles": [
+        {
+          "endpoint": "http://proxy.invalid:8080",
+          "id": "work",
+          "name": "Работа"
+        },
+        {
+          "endpoint": "socks5://proxy.invalid:1080",
+          "id": "personal",
+          "name": "Личный — длинное название профиля для проверки переноса"
+        }
+      ],
+      "version": 1
+    },
+    "protection": "fixture",
+    "protocolVersion": 2,
+    "running": true,
+    "sessions": [
+      {
+        "agent": "codex",
+        "failures": 0,
+        "id": "fixture-session",
+        "mode": "api",
+        "profile": "Прежний профиль сессии",
+        "started": "2026-12-30T09:00:00Z"
+      }
+    ],
+    "strictAvailable": false,
+    "usage": [
+      {
+        "agent": "codex",
+        "available": [
+          "input",
+          "output"
+        ],
+        "counts": {
+          "cacheWrite": 0,
+          "cached": 0,
+          "input": 0,
+          "output": 2500,
+          "reasoning": 0
+        },
+        "model": "unknown",
+        "source": "codex-json",
+        "updated": "2026-12-30T09:00:00Z"
+      }
+    ]
+  }
+}

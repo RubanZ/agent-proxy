@@ -13,6 +13,8 @@ final class AppModel: ObservableObject {
     @Published var notice: String?
     @Published var busy = false
     @Published var selection = "overview"
+    @Published var selectedAgentID = "codex"
+    @Published var routeDrafts = RouteDrafts()
     @Published var discovery: [String: String] = [:]
     @Published var installedAgents: [InstalledAgent] = []
     @Published private(set) var hiddenAgents: Set<String> = []
@@ -38,7 +40,7 @@ final class AppModel: ObservableObject {
     var quickLaunchItems: [AgentQuickLaunchItem] {
         visibleAgents.map { installed in
             let agent = installed.managed ? config.agents.first(where: { $0.id == installed.id }) : nil
-            return AgentQuickLaunchItem(id: installed.id, title: agent == nil ? "\(installed.name) · запуск недоступен" : "Открыть \(installed.name)", agent: agent, enabled: running && !busy && agent.map { !$0.profileID.isEmpty && $0.mode != "strict" } == true)
+            return AgentQuickLaunchItem(id: installed.id, title: agent == nil ? "\(installed.name) · запуск недоступен" : "Открыть \(installed.name)", agent: agent, enabled: running && !busy && agent.map { !$0.profileID.isEmpty && $0.launchModeAvailable && !routeDrafts.isDirty($0) } == true)
         }
     }
     var agentsEmptyMessage: String {
@@ -180,10 +182,13 @@ final class AppModel: ObservableObject {
     }
     func saveAgent(_ agent: AgentConfig) async {
         await action {
+            try await self.fetch()
             var config = self.config
             guard let index = config.agents.firstIndex(where: { $0.id == agent.id }) else { return }
+            guard !self.routeDrafts.conflicts(with: config.agents[index]) else { throw CLIError(message: "Маршрут изменён в другом окне. Черновик сохранён. Сверьте его с текущим состоянием или отмените изменения.") }
             config.agents[index] = agent
             try await self.save(config)
+            self.routeDrafts.cancel(agent.id)
             try await self.discoverAgents()
             self.notice = "Настройки сохранены. Изменения применятся к новым запускам."
         }
@@ -256,6 +261,7 @@ final class AppModel: ObservableObject {
     }
     func check(_ agent: AgentConfig) async {
         await action {
+            guard self.config.agents.first(where: { $0.id == agent.id }) == agent, !self.routeDrafts.isDirty(agent) else { throw CLIError(message: "Сначала сохраните или отмените черновик маршрута этого агента.") }
             _ = try await self.bridge.call(["check", agent.id])
             self.notice = "Прокси для \(agent.name) отвечает по TCP/TLS. Авторизация и доступность API не проверялись."
         }
@@ -273,10 +279,11 @@ final class AppModel: ObservableObject {
     }
     func launch(_ agent: AgentConfig) async {
         await action {
+            guard self.config.agents.first(where: { $0.id == agent.id }) == agent, !self.routeDrafts.isDirty(agent) else { throw CLIError(message: "Сначала сохраните или отмените черновик маршрута этого агента.") }
             try await self.discoverAgents()
             guard self.visibleAgents.contains(where: { $0.id == agent.id && $0.managed }) else { throw CLIError(message: "CLI недоступен или скрыт. Обновите список в настройке агентов.") }
             guard !agent.profileID.isEmpty else { throw CLIError(message: "Сначала выберите прокси-профиль") }
-            guard agent.mode != "strict" else { throw CLIError(message: "Строгий режим требует подтверждённого Network Extension. Запуск заблокирован.") }
+            guard agent.launchModeAvailable else { throw CLIError(message: "Выбранный режим защиты не подтверждён. Запуск заблокирован; режим автоматически не меняется.") }
             let directory = self.bridge.dataDirectory.appendingPathComponent("terminal", isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             let script = directory.appendingPathComponent("\(agent.id).command")

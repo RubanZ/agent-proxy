@@ -8,7 +8,8 @@ namespace AgentProxy.Desktop;
 // Synthetic regression scenarios run by the existing isolated native smoke.
 static class ProfileAndAgentSmoke
 {
-    static void Require(bool value, string message) { if (!value) throw new InvalidOperationException(message); }
+    public static int CheckNumber { get; private set; }
+    static void Require(bool value, string message) { CheckNumber++; if (!value) throw new InvalidOperationException(message); }
     static async Task Wait(Func<bool> condition) { for (int i=0;i<100;i++) { if(condition())return; await Task.Delay(40); } throw new InvalidOperationException("Profile/agent smoke timed out"); }
     public static async Task Run(CoreBridge core, MainWindow window)
     {
@@ -20,16 +21,17 @@ static class ProfileAndAgentSmoke
             config["profiles"]!.AsArray().Add(new JsonObject{["id"]=id,["name"]="Synthetic alternate",["endpoint"]="http://127.0.0.1:9"});
             config["agents"]!.AsArray()[0]!["mode"]="api";
             await core.Call(["config","set"],config.ToJsonString());
-            await window.SmokeRefresh();window.SmokePage(1);
-            var combos=window.GetVisualDescendants().OfType<ComboBox>().ToArray();
+            await window.SmokeRefresh();window.SmokeAgent(config["agents"]!.AsArray()[0]!["id"]!.ToString());window.SmokePage(1);
+            var combos=window.GetVisualDescendants().OfType<ComboBox>().Skip(1).ToArray();
             TextBox[] Paths()=>window.GetVisualDescendants().OfType<TextBox>().Where(x=>x.PlaceholderText=="Абсолютный путь к исходному CLI").ToArray();
             var paths=Paths();
             Button Find(string text)=>window.GetVisualDescendants().OfType<Button>().First(b=>b.Content?.ToString()==text);
-            var check=Find("Проверить выбранный прокси");var launch=Find("Открыть в терминале");
+            var check=Find("Проверить прокси");var launch=Find("Открыть в терминале");
             Require(check.IsEnabled&&launch.IsEnabled,"Saved API configuration must allow its actions");
             int before=combos[0].SelectedIndex;combos[0].SelectedIndex=combos[0].ItemCount-1;
             Require(!check.IsEnabled&&!launch.IsEnabled,"A to B draft still allows saved-route actions");
             Find("Отменить изменения").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Wait(()=>combos[0].SelectedIndex==before&&check.IsEnabled&&launch.IsEnabled);
             Require(combos[0].SelectedIndex==before&&check.IsEnabled&&launch.IsEnabled,"Cancel did not restore saved actions");
             combos[1].SelectedIndex=2;
             Require(!check.IsEnabled&&!launch.IsEnabled,"API to Strict draft still allows API actions");
@@ -42,9 +44,9 @@ static class ProfileAndAgentSmoke
             await Wait(()=>!window.GetVisualDescendants().Contains(check));
             var persisted=await core.Json(["status"]);
             Require(persisted["config"]!["agents"]![0]!["profileID"]!.ToString()==id,"Saved profile selection differs from draft");
-            Require(Find("Проверить выбранный прокси").IsEnabled&&Find("Открыть в терминале").IsEnabled,"Successful save did not restore actions");
-            combos=window.GetVisualDescendants().OfType<ComboBox>().ToArray();
-            check=Find("Проверить выбранный прокси");combos[1].SelectedIndex=2;
+            Require(Find("Проверить прокси").IsEnabled&&Find("Открыть в терминале").IsEnabled,"Successful save did not restore actions");
+            combos=window.GetVisualDescendants().OfType<ComboBox>().Skip(1).ToArray();
+            check=Find("Проверить прокси");combos[1].SelectedIndex=2;
             Find("Сохранить").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Wait(()=>!window.GetVisualDescendants().Contains(check));
             persisted=await core.Json(["status"]);
@@ -52,7 +54,7 @@ static class ProfileAndAgentSmoke
             paths=Paths();
             paths[0].Text=OperatingSystem.IsWindows()?@"C:\synthetic\changed.exe":"/synthetic/changed-cli";
             string expectedPath=paths[0].Text!;
-            check=Find("Проверить выбранный прокси");Require(!check.IsEnabled,"Unsaved executable path still allows checks");
+            check=Find("Проверить прокси");Require(!check.IsEnabled,"Unsaved executable path still allows checks");
             Find("Сохранить").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Wait(()=>!window.GetVisualDescendants().Contains(check));
             persisted=await core.Json(["status"]);
