@@ -121,7 +121,11 @@ func run(c *exec.Cmd, stdin string) string {
 }
 func remote(address, token string) string {
 	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{}}
-	r, e := http.NewRequest("POST", address, strings.NewReader("ping"))
+	call := os.Getenv("FAKE_MCP")
+	if call == "" {
+		call = "ping"
+	}
+	r, e := http.NewRequest("POST", address, strings.NewReader(call))
 	check(e)
 	r.Header.Set("Authorization", "Bearer "+token)
 	resp, e := client.Do(r)
@@ -135,7 +139,8 @@ func remote(address, token string) string {
 
 func agent(args []string) {
 	r := record{Args: args, Env: os.Environ(), Hooks: map[string]string{}, MCP: map[string]string{}}
-	const event = `{"hook_event_name":"SessionStart","session_id":"s","cwd":"/","source":"startup"}`
+	prompt, _ := json.Marshal(os.Getenv("FAKE_PROMPT"))
+	event := `{"hook_event_name":"SessionStart","session_id":"s","cwd":"/","source":"startup","prompt":` + string(prompt) + `}`
 	for event1, command := range codexHooks(args) {
 		joined := strings.Join(args, "\n")
 		if !strings.Contains(joined, hash(event1, command)) {
@@ -144,8 +149,8 @@ func agent(args []string) {
 		}
 		r.Hooks[event1] = shell(command, event)
 	}
-	server := regexp.MustCompile(`^mcp_servers\.(\w+)=\{command=("(?:[^"\\]|\\.)*"),args=(\[.*?\]),env_vars=(\[.*?\])\}$`)
-	web := regexp.MustCompile(`^mcp_servers\.(\w+)=\{url="(.*?)",bearer_token_env_var="(.*?)"\}$`)
+	server := regexp.MustCompile(`^mcp_servers\.([\w-]+)=\{command=("(?:[^"\\]|\\.)*"),args=(\[.*?\]),env_vars=(\[.*?\])\}$`)
+	web := regexp.MustCompile(`^mcp_servers\.([\w-]+)=\{url="(.*?)",bearer_token_env_var="(.*?)"\}$`)
 	for i, a := range args {
 		if m := server.FindStringSubmatch(a); m != nil {
 			var command string

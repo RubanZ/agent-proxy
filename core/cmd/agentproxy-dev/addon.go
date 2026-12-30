@@ -395,6 +395,9 @@ func addonProcess(args []string) error {
 	}
 	code := 0
 	switch {
+	case len(args) == 3 && args[0] == "builtin":
+		runner.BuiltinHook(ctx, args[1], args[2], os.Stdin, os.Stdout)
+		return nil
 	case len(args) == 2 && args[0] == "event":
 		return runner.Event(ctx, args[1], os.Stdin, os.Stdout)
 	case len(args) == 3 && args[0] == "hook":

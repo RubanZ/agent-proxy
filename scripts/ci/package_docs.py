@@ -16,6 +16,7 @@ DOCS = (
     "docs/platforms.md",
     "docs/installed-agents.md",
     "docs/config.example.json",
+    "docs/third-party-licenses.txt",
     "docs/images/agentproxy/icon.png",
     "docs/images/agentproxy/overview.png",
     "docs/images/agentproxy/agent-route.png",
