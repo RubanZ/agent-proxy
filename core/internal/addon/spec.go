@@ -853,61 +853,82 @@ func (p *parser) keys(claude map[string]json.RawMessage) {
 	}
 }
 
-// Facts lists everything the add-on would run, one line each, safe for a terminal.
-func (s Spec) Facts() []string {
-	agents := map[string][]string{}
-	var order []string
+// Component is one thing the add-on would run or load, for interfaces that lay
+// it out themselves. Fact is the same thing as one line of Facts.
+type Component struct {
+	Kind     string   `json:"kind"` // hook, mcp, skill
+	Title    string   `json:"title"`
+	Detail   string   `json:"detail,omitempty"`
+	Agents   []string `json:"agents"`
+	Unpinned bool     `json:"unpinned,omitempty"` // runs code that the commit does not pin
+	Fact     string   `json:"fact"`
+}
+
+func (s Spec) Components() []Component {
+	out := []Component{}
+	label := map[string]string{"hook": "хук ", "mcp": "сервер MCP ", "skill": "навык "}
 	for _, side := range []struct {
 		agent string
 		c     Components
 	}{{"claude", s.Claude}, {"codex", s.Codex}} {
-		add := func(line, executed string) {
-			line = clean(line)
-			if unpinned.MatchString(executed) {
-				line += " — " + unpinnedMark
+		add := func(kind, title, detail, executed string) {
+			c := Component{Kind: kind, Title: clean(title), Detail: clean(detail), Unpinned: unpinned.MatchString(executed)}
+			c.Fact = label[kind] + c.Title + ": " + c.Detail
+			if c.Unpinned {
+				c.Fact += " — " + unpinnedMark
 			}
-			if !slices.Contains(order, line) {
-				order = append(order, line)
+			i := slices.IndexFunc(out, func(o Component) bool { return o.Kind == kind && o.Fact == c.Fact })
+			if i < 0 {
+				i, out = len(out), append(out, c)
 			}
-			if !slices.Contains(agents[line], side.agent) {
-				agents[line] = append(agents[line], side.agent)
+			if !slices.Contains(out[i].Agents, side.agent) {
+				out[i].Agents = append(out[i].Agents, side.agent)
 			}
 		}
 		for _, h := range side.c.Hooks {
 			command := strings.Join(append([]string{h.Command}, h.Args...), " ")
-			matcher := ""
+			title := h.Event
 			if h.Matcher != "" {
-				matcher = " [" + h.Matcher + "]"
+				title += " [" + h.Matcher + "]"
 			}
-			add("хук "+h.Event+matcher+": "+command, command)
+			add("hook", title, command, command)
 		}
 		for _, m := range side.c.Servers {
 			if m.Type == "stdio" {
 				command := strings.Join(append([]string{m.Command}, m.Args...), " ")
-				line := "сервер MCP " + m.Name + ": " + command
+				line := command
 				for _, k := range sortedKeys(m.Env) {
 					line += " " + k + "=" + m.Env[k]
 				}
 				if m.Cwd != "" {
 					line += " (каталог " + m.Cwd + ")"
 				}
-				add(line, command)
+				add("mcp", m.Name, line, command)
 				continue
 			}
-			line := "сервер MCP " + m.Name + ": " + m.URL
+			line := m.URL
 			for _, k := range sortedKeys(m.Headers) {
 				line += " " + k + ": " + m.Headers[k]
 			}
-			add(line, "")
+			add("mcp", m.Name, line, "")
 		}
 		for _, k := range side.c.Skills {
-			add("навык "+k.Name+": "+k.Description, "")
+			add("skill", k.Name, k.Description, "")
 		}
 	}
-	for i, line := range order {
-		order[i] = "[" + strings.Join(agents[line], ", ") + "] " + line
+	for i := range out {
+		out[i].Fact = "[" + strings.Join(out[i].Agents, ", ") + "] " + out[i].Fact
 	}
-	return order
+	return out
+}
+
+// Facts lists everything the add-on would run, one line each, safe for a terminal.
+func (s Spec) Facts() []string {
+	var out []string
+	for _, c := range s.Components() {
+		out = append(out, c.Fact)
+	}
+	return out
 }
 
 func strict(raw json.RawMessage, v any) error {

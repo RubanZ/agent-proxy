@@ -231,7 +231,14 @@ func addonLifecycle(t *testing.T, mode string) {
 		}
 	}
 
+	if _, e := b.cli(b.url()+"\n", "install", "-"); e != nil {
+		t.Errorf("address from stdin: %v", e)
+	}
+	b.must("discard", "demo")
 	preview := b.must("install", b.url())
+	if parts := fmt.Sprint(preview["components"]); !strings.Contains(parts, "kind:mcp") || !strings.Contains(parts, "title:remote") {
+		t.Errorf("preview components %s", parts)
+	}
 	if preview["installed"] != false || !strings.Contains(fmt.Sprint(preview["facts"]), "v1") || !strings.Contains(fmt.Sprint(preview["keys"]), "DEMO_TOKEN") {
 		t.Errorf("preview %v", preview)
 	}
@@ -276,6 +283,13 @@ func addonLifecycle(t *testing.T, mode string) {
 			}
 		}
 	}
+	plugins := filepath.Join(b.work, "profile", "plugins", "installed_plugins.json")
+	os.MkdirAll(filepath.Dir(plugins), 0700)
+	os.WriteFile(plugins, []byte(`{"version":2,"plugins":{"demo@market":[{}]}}`), 0600)
+	if got := fmt.Sprint(b.must("show", "demo")["duplicates"]); got != "[claude]" {
+		t.Errorf("duplicates %s", got)
+	}
+	os.RemoveAll(filepath.Dir(plugins))
 	before := b.proxied.Load()
 	working("v1")
 	if b.proxied.Load() == before {

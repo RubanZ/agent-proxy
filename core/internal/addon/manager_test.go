@@ -106,6 +106,47 @@ func TestConfirmDetectsChangedFiles(t *testing.T) {
 	}
 }
 
+func TestInstallOfAKnownAddonIsShownAsAnUpdate(t *testing.T) {
+	m := OpenManager(dataDir(t), memorySecrets{})
+	r := newRepo(t, demoFiles)
+	entry := install(t, m, r)
+	r.commit(map[string]string{"start.sh": "echo two\n"})
+	p, e := Stage(context.Background(), m.dir, Source{URL: r.url()}, nil, entry)
+	if e != nil || p.PreviousCommit != entry.Commit || strings.Join(p.Files, "") != "~ start.sh" {
+		t.Errorf("no changes shown: %+v %v", p, e)
+	}
+	if _, e = Stage(context.Background(), m.dir, Source{URL: newRepo(t, demoFiles).url()}, nil, entry); e == nil || !strings.Contains(e.Error(), "другого источника") {
+		t.Errorf("another repository with the same name: %v", e)
+	}
+	if again, e := m.Confirm(p.ID, p.Digest); e != nil || again.Commit != p.Commit {
+		t.Errorf("a refused preview replaced the pending one: %v", e)
+	}
+}
+
+func TestDiscardKeepsTheInstalledVersion(t *testing.T) {
+	m := OpenManager(dataDir(t), memorySecrets{})
+	r := newRepo(t, demoFiles)
+	entry := install(t, m, r)
+	p, e := Stage(context.Background(), m.dir, entry.Source, &entry)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = m.Discard("demo"); e != nil || len(m.List()) != 1 {
+		t.Fatalf("discard touched the installed add-on: %v", e)
+	}
+	if _, e = m.Confirm(p.ID, p.Digest); e == nil {
+		t.Error("a discarded version was confirmed")
+	}
+	for _, id := range []string{"demo", "..", "../pkg"} {
+		if m.Discard(id) == nil {
+			t.Errorf("nothing to discard for %q, but no error", id)
+		}
+	}
+	if _, e = os.Stat(filepath.Join(m.dir, "addons", entry.Dir)); e != nil {
+		t.Error("installed files are gone")
+	}
+}
+
 func TestSameNameFromAnotherRepositoryIsRefused(t *testing.T) {
 	m := OpenManager(dataDir(t), memorySecrets{})
 	install(t, m, newRepo(t, demoFiles))

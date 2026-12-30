@@ -15,6 +15,7 @@ struct ContentView: View {
                     navigationLabel("Обзор", "square.grid.2x2").tag("overview")
                     navigationLabel("Агенты", "terminal").tag("agents")
                     navigationLabel("Прокси", "network").tag("proxies")
+                    navigationLabel("Дополнения", "puzzlepiece.extension").tag("addons")
                     navigationLabel("Токены", "chart.bar.xaxis").tag("usage")
                     navigationLabel("Защита", "lock.shield").tag("protection")
                 }.listStyle(.sidebar)
@@ -27,6 +28,8 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 if let error = model.error { message(error, symbol: "exclamationmark.triangle.fill", color: .orange) { model.error = nil } }
                 if let notice = model.notice { message(notice, symbol: "checkmark.circle.fill", color: accent) { model.notice = nil } }
+                // Списку и форме дополнений нужна вся высота, прокрутка у них своя.
+                if model.selection == "addons" { AddonsView() } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
                         switch model.selection {
@@ -37,6 +40,7 @@ struct ContentView: View {
                         default: OverviewView()
                         }
                     }.padding(30).frame(maxWidth: 1050, alignment: .leading).frame(maxWidth: .infinity)
+                }
                 }
             }
             .background(Color(nsColor: .windowBackgroundColor))
@@ -96,6 +100,7 @@ struct OverviewView: View {
                 }
             }
         }
+        AddonsOverview()
         if let sessions = model.snapshot?.sessions, !sessions.isEmpty {
             Text("Сейчас работают").font(.title2.weight(.semibold))
             ForEach(sessions) { session in
@@ -162,6 +167,7 @@ struct AgentsView: View {
                     }
                 }
             }
+            AddonsTerminalHint()
             Text("При запуске действуют сохранённые профиль и режим защиты. Скрытие агента не ограничивает ручные команды.").font(.callout).foregroundStyle(.secondary)
         }
     }

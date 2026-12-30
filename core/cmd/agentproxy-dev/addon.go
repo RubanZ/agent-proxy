@@ -24,10 +24,12 @@ import (
 const addonHelp = `Дополнения подключают MCP, хуки и навыки к Claude Code и Codex при запуске через AgentProxy.
 
   addon install <адрес Git> [--ref <ветка|тег|коммит>] [--path <каталог>]
-                              скачать и показать, ничего не запуская
+                              скачать и показать, ничего не запуская;
+                              «-» вместо адреса — прочитать его из stdin
   addon confirm <имя> <код>   установить показанную версию
   addon update <имя> [--ref <версия>]
                               скачать новую версию и показать изменения
+  addon discard <имя>         удалить скачанную, но не подтверждённую версию
   addon enable <имя> [--agent claude,codex] [--project <каталог>]...
                               включить; без параметров — для всех агентов и проектов
   addon disable <имя>
@@ -74,6 +76,8 @@ func (s *Service) handleAddons(w http.ResponseWriter, r *http.Request) {
 		_, e = m.Enable(req.ID, req.Agents, req.Projects)
 	case "disable":
 		e = m.Disable(req.ID)
+	case "discard":
+		e = m.Discard(req.ID)
 	case "remove":
 		e = m.Remove(req.ID)
 	case "key-set":
@@ -96,7 +100,9 @@ func (s *Service) handleAddons(w http.ResponseWriter, r *http.Request) {
 
 type addonView struct {
 	addon.Status
-	Warnings []string `json:"warnings,omitempty"`
+	Components []addon.Component `json:"components"`
+	Duplicates []string          `json:"duplicates,omitempty"` // agents that have the same plugin
+	Warnings   []string          `json:"warnings,omitempty"`
 }
 
 func addonList(dir string) ([]addonView, error) {
@@ -112,9 +118,10 @@ func addonList(dir string) ([]addonView, error) {
 	}
 	views := []addonView{}
 	for _, s := range reply.Addons {
-		v := addonView{Status: s}
+		v := addonView{Status: s, Components: s.Spec.Components()}
 		for _, agent := range s.Agents {
 			if addon.InstalledInAgent(agent, s.Spec.Name) {
+				v.Duplicates = append(v.Duplicates, agent)
 				v.Warnings = append(v.Warnings, duplicateWarning(agent, s.ID))
 			}
 		}
@@ -206,10 +213,10 @@ func addonCommand(dir string, args []string, in *os.File, out io.Writer) error {
 		}
 		return json.NewEncoder(out).Encode(v)
 	}
-	stage := func(source addon.Source, installed *addon.Entry) error {
+	stage := func(source addon.Source, installed *addon.Entry, known ...addon.Entry) error {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		p, e := addon.Stage(ctx, dir, source, installed)
+		p, e := addon.Stage(ctx, dir, source, installed, known...)
 		if e != nil {
 			return e
 		}
@@ -231,7 +238,23 @@ func addonCommand(dir string, args []string, in *os.File, out io.Writer) error {
 	case args[0] == "show" && len(rest) == 1:
 		return show(rest[0])
 	case args[0] == "install" && len(rest) == 1:
-		return stage(addon.Source{URL: rest[0], Ref: last("--ref"), Path: strings.Trim(last("--path"), "/")}, nil)
+		address := rest[0]
+		if address == "-" { // a pasted address may hold a password: keep it out of the process list
+			raw, e := io.ReadAll(io.LimitReader(in, 16<<10))
+			if e != nil {
+				return e
+			}
+			address = strings.TrimSpace(string(raw))
+		}
+		list, e := addonList(dir)
+		if e != nil {
+			return e
+		}
+		var known []addon.Entry
+		for _, v := range list {
+			known = append(known, v.Entry)
+		}
+		return stage(addon.Source{URL: address, Ref: last("--ref"), Path: strings.Trim(last("--path"), "/")}, nil, known...)
 	case args[0] == "update" && len(rest) == 1:
 		current, e := findAddon(dir, rest[0])
 		if e != nil {
@@ -268,6 +291,8 @@ func addonCommand(dir string, args []string, in *os.File, out io.Writer) error {
 			return e
 		}
 		return show(rest[0])
+	case args[0] == "discard" && len(rest) == 1:
+		return post(addonRequest{Action: "discard", ID: rest[0]})
 	case args[0] == "remove" && len(rest) == 1:
 		return post(addonRequest{Action: "remove", ID: rest[0]})
 	case args[0] == "key" && len(rest) == 3 && rest[0] == "set":
