@@ -1,0 +1,16 @@
+//go:build !windows
+
+package addon
+
+import (
+	"os/exec"
+	"syscall"
+)
+
+// ownGroup lets a time limit stop the hook together with everything it started.
+func ownGroup(c *exec.Cmd) {
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if c.Cancel != nil {
+		c.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }
+	}
+}
