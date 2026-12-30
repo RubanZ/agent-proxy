@@ -31,6 +31,7 @@ static class ProfileAndAgentSmoke
             int before=combos[0].SelectedIndex;combos[0].SelectedIndex=combos[0].ItemCount-1;
             Require(!check.IsEnabled&&!launch.IsEnabled,"A to B draft still allows saved-route actions");
             Find("Отменить изменения").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Wait(()=>combos[0].SelectedIndex==before&&check.IsEnabled&&launch.IsEnabled);
             Require(combos[0].SelectedIndex==before&&check.IsEnabled&&launch.IsEnabled,"Cancel did not restore saved actions");
             combos[1].SelectedIndex=2;
             Require(!check.IsEnabled&&!launch.IsEnabled,"API to Strict draft still allows API actions");

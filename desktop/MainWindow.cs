@@ -156,7 +156,7 @@ public sealed class MainWindow : Window
             var config=latest["config"]!.AsObject();var index=config["agents"]!.AsArray().IndexOf(current);config["agents"]!.AsArray()[index]=routeDrafts.Value(saved);
             await core.Call(["config","set"],config.ToJsonString());routeDrafts.Cancel(id);routeBaselines.Remove(id);await Refresh();message.Text="Сохранено для следующего запуска. Открытые сессии не изменились.";
         });
-        var cancel=Button("Отменить изменения",()=>{routeDrafts.Cancel(id);routeBaselines.Remove(id);select.SelectedIndex=0;for(int i=0;i<profiles.Count;i++)if(profiles[i]!["id"]!.ToString()==saved["profileID"]!.ToString())select.SelectedIndex=i+1;mode.SelectedIndex=saved["mode"]!.ToString() switch{"api"=>1,"strict"=>2,_=>0};path.Text=saved["executable"]!.ToString();return Task.CompletedTask;});
+        var cancel=new Button { Content="Отменить изменения" };
         var check=Button("Проверить прокси",async()=>{if(RouteDirty(saved))throw new InvalidOperationException("Сначала сохраните или отмените черновик.");await core.Call(["check",id]);message.Text="Прокси отвечает по TCP/TLS. Авторизация и API не проверялись.";});
         var launch=LaunchButton(saved,id);
         void Update(){
@@ -164,6 +164,9 @@ public sealed class MainWindow : Window
             if(!routeBaselines.ContainsKey(id))routeBaselines[id]=(JsonObject)saved.DeepClone();
             routeDrafts.Set(next);bool dirty=RouteDirty(saved);save.IsEnabled=dirty;cancel.IsEnabled=dirty;check.IsEnabled=!dirty&&!string.IsNullOrEmpty(saved["profileID"]?.ToString());launch.IsEnabled=Available(saved);hint.Text=dirty?"Для нового запуска: сохраните или отмените изменения. Открытые сессии не изменятся.":"";
         }
+        // Cancelling a local draft needs no core operation and must not be
+        // dropped while a background refresh still owns the operation gate.
+        cancel.Click+=(_,_)=>{routeDrafts.Cancel(id);routeBaselines.Remove(id);select.SelectedIndex=0;for(int i=0;i<profiles.Count;i++)if(profiles[i]!["id"]!.ToString()==saved["profileID"]!.ToString())select.SelectedIndex=i+1;mode.SelectedIndex=saved["mode"]!.ToString() switch{"api"=>1,"strict"=>2,_=>0};path.Text=saved["executable"]!.ToString();Update();};
         select.SelectionChanged+=(_,_)=>Update();mode.SelectionChanged+=(_,_)=>Update();path.PropertyChanged+=(_,e)=>{if(e.Property==TextBox.TextProperty)Update();};Update();
         page.Children.Add(Stack(Text(saved["name"]!.ToString(),20),Text($"Сохранено: {RouteDrafts.Profile(Config,saved["profileID"]?.ToString())} · {RouteDrafts.Mode(saved["mode"]?.ToString())}"),Text("Прокси-профиль"),select,Text("Защита запуска"),mode,Text("Guarded и Strict на Windows/Linux блокируют запуск. «Только API» выбирается явно и допускает прямые соединения потомков."),Text("Путь к исходному CLI"),path,hint,Actions(save,cancel),Actions(check,launch)));
         page.Children.Add(new Separator());page.Children.Add(Text("Обнаружение и видимость",20));
