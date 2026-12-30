@@ -104,13 +104,14 @@ func mainCommand(args []string) error {
   discover-agents [--path-only]   установленные CLI, JSON путей из stdin (необязательно)
   config                    JSON настроек (без секретов)
   config set                прочитать JSON настроек из stdin
+  bypass | bypass set       исключения прокси, JSON {localhost,privateNetworks,rules}
   profile-save              JSON {operationVersion:2,operationID?,expectedRevision,profile,credentials?} из stdin
   profile-save-result <id>   проверить результат и состояние без повторной записи
   secret set <profile-id>   JSON {username,password,endpoint} из stdin → защищённое хранилище ОС
   secret delete <profile-id>
   check <agent>             TCP/TLS доступность выбранного прокси, без API-запроса
   usage import <codex|claude|agy>   JSONL из stdin (только счётчики)
-  diagnose-guard            изолированный тест Sandbox, IPv4/IPv6/UDP/потомков
+  diagnose-guard [--localhost]   проверить Sandbox без исключений и дополнительно с доступом к localhost
 Глобально: --data-dir /absolute/path или AGENTPROXY_DEV_HOME.
 Режимы: guarded (Sandbox только macOS, иначе запрет), api (proxy env без изоляции потомков), strict (заблокирован до подтверждённой системной защиты).
 `, displayName, command)
@@ -158,6 +159,8 @@ func mainCommand(args []string) error {
 			pathEnv = os.Getenv("PATH")
 		}
 		return output(platform.DiscoverAgents(pathEnv, self, pinned))
+	case "bypass":
+		return bypassCommand(dir, args[1:])
 	case "config":
 		if len(args) > 1 && args[1] == "set" {
 			raw, e := io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
@@ -311,7 +314,7 @@ func mainCommand(args []string) error {
 		}
 		return importUsage(dir, args[2], os.Stdin)
 	case "diagnose-guard":
-		result, e := diagnoseGuard()
+		result, e := diagnoseGuard(len(args) == 2 && args[1] == "--localhost")
 		if e != nil {
 			return e
 		}
@@ -374,6 +377,7 @@ func run(dir, agent string, args []string) error {
 	}
 	var v struct {
 		Config          engine.Config `json:"config"`
+		Bypass          engine.Bypass `json:"bypass"`
 		ProtocolVersion int           `json:"protocolVersion"`
 	}
 	if e := request(dir, "GET", "/status", nil, &v); e != nil {
@@ -395,10 +399,7 @@ func run(dir, agent string, args []string) error {
 		return platform.StrictAvailable()
 	}
 	if a.Mode == "guarded" {
-		if e := platform.GuardAvailable(); e != nil {
-			return e
-		}
-		if _, e := diagnoseGuard(); e != nil {
+		if _, e := diagnoseGuard(v.Bypass.Localhost); e != nil {
 			return e
 		}
 	}
@@ -415,6 +416,9 @@ func run(dir, agent string, args []string) error {
 	}
 	id, _ := json.Marshal(map[string]string{"id": l.ID})
 	defer request(dir, "DELETE", "/lease", bytes.NewReader(id), nil)
+	if l.Mode != a.Mode || l.Localhost != v.Bypass.Localhost {
+		return errors.New("правила запуска изменились, повторите запуск")
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
@@ -433,7 +437,7 @@ func run(dir, agent string, args []string) error {
 	}()
 	c := exec.Command(path, args...)
 	if a.Mode == "guarded" {
-		c, e = platform.GuardCommand(platform.GuardProfile(l.Port), path, args)
+		c, e = platform.GuardCommand(platform.LaunchGuardProfile(l.Port, l.Localhost), path, args)
 		if e != nil {
 			return e
 		}
@@ -456,7 +460,8 @@ func run(dir, agent string, args []string) error {
 	if runtime.GOOS == "darwin" {
 		env = append(env, "PATH="+platform.DiscoveryPath(os.Getenv("PATH")))
 	}
-	env = append(env, "NO_PROXY=127.0.0.1", "no_proxy=127.0.0.1", "AGENTPROXY_DEV_MANAGED=1")
+	local := noProxy(l)
+	env = append(env, "NO_PROXY="+local, "no_proxy="+local, "AGENTPROXY_DEV_MANAGED=1")
 	if agent == "claude" {
 		env = append(env, "CLAUDE_CODE_ENABLE_TELEMETRY=1", "OTEL_METRICS_EXPORTER=otlp", "OTEL_LOGS_EXPORTER=none", "OTEL_TRACES_EXPORTER=none", "OTEL_EXPORTER_OTLP_PROTOCOL=http/json", fmt.Sprintf("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT=http://127.0.0.1:%d/v1/metrics", l.Port), "OTEL_EXPORTER_OTLP_METRICS_HEADERS=Authorization=Bearer%20"+l.TelemetryToken, "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative", "OTEL_METRIC_EXPORT_INTERVAL=10000", "OTEL_LOG_USER_PROMPTS=false", "OTEL_LOG_TOOL_DETAILS=false")
 	}

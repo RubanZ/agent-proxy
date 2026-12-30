@@ -44,6 +44,7 @@ type UsageRow struct {
 	Available []string `json:"available"`
 }
 type Database struct {
+	Bypass         Bypass                    `json:"bypass"`
 	Config         Config                    `json:"config"`
 	ConfigRevision uint64                    `json:"configRevision"`
 	SecretRefs     map[string]string         `json:"secretRefs,omitempty"`
@@ -113,7 +114,7 @@ func OpenStore(dir string) (*Store, error) {
 		return nil, errors.New("каталог данных должен принадлежать пользователю и иметь права 0700")
 	}
 	s := &Store{path: filepath.Join(dir, "state.json"), saveGate: make(chan struct{}, 1), profileOperations: map[string]*profileOperation{}, orphanDeletes: map[string]bool{}}
-	s.db = Database{Config: DefaultConfig(), Usage: []UsageRow{}, Counters: map[string]Counts{}, Seen: map[string]bool{}}
+	s.db = Database{Config: DefaultConfig(), Bypass: DefaultBypass(), Usage: []UsageRow{}, Counters: map[string]Counts{}, Seen: map[string]bool{}}
 	if i, err := os.Lstat(s.path); err == nil {
 		if !i.Mode().IsRegular() || runtime.GOOS != "windows" && i.Mode().Perm()&0077 != 0 {
 			return nil, errors.New("state.json должен быть обычным приватным файлом 0600")
@@ -135,6 +136,11 @@ func OpenStore(dir string) (*Store, error) {
 	} else if !os.IsNotExist(e) {
 		return nil, e
 	}
+	policy, err := s.db.Bypass.compile()
+	if err != nil {
+		return nil, err
+	}
+	s.db.Bypass = policy.settings
 	if s.db.Counters == nil {
 		s.db.Counters = map[string]Counts{}
 	}

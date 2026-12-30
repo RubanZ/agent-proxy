@@ -7,7 +7,8 @@ import (
 	"os/exec"
 )
 
-func GuardProfile(port int) string { return "" }
+func GuardProfile(port int) string                       { return "" }
+func LaunchGuardProfile(port int, localhost bool) string { return "" }
 func GuardCommand(profile, path string, args []string) (*exec.Cmd, error) {
 	return nil, errors.New("защита не реализована на этой ОС")
 }

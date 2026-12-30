@@ -44,6 +44,7 @@ struct UsageRow: Codable, Identifiable, Sendable {
     var id: String { "\(agent)|\(model)|\(source)" }
 }
 struct Snapshot: Codable, Sendable {
+    var bypass: ProxyBypass?
     var protocolVersion: Int?
     var coreVersion: String?
     var running: Bool
