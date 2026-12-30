@@ -23,6 +23,7 @@ import (
 
 type Lease struct {
 	Localhost      bool   `json:"localhost,omitempty"`
+	UnixSockets    bool   `json:"unixSockets,omitempty"`
 	ID             string `json:"id"`
 	Agent          string `json:"agent"`
 	Profile        string `json:"profile"`
@@ -215,7 +216,7 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		sum := sha256.Sum256([]byte(b.TelemetryToken()))
 		id := fmt.Sprintf("%x", sum)
-		l := &Lease{Localhost: bypass.Localhost, ID: id, Agent: a.ID, Profile: p.Name, Mode: a.Mode, Started: time.Now().UTC().Format(time.RFC3339), URL: b.URL(), Port: b.Port(), TelemetryToken: b.TelemetryToken(), broker: b, heartbeat: time.Now()}
+		l := &Lease{Localhost: bypass.Localhost, UnixSockets: bypass.UnixSockets, ID: id, Agent: a.ID, Profile: p.Name, Mode: a.Mode, Started: time.Now().UTC().Format(time.RFC3339), URL: b.URL(), Port: b.Port(), TelemetryToken: b.TelemetryToken(), broker: b, heartbeat: time.Now()}
 		s.mu.Lock()
 		if len(s.leases) >= 32 {
 			s.mu.Unlock()

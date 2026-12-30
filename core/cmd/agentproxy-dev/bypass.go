@@ -15,9 +15,10 @@ import (
 // accidentally enable or disable a group of direct routes.
 func (s *Service) saveBypass(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Localhost       *bool     `json:"localhost"`
-		PrivateNetworks *bool     `json:"privateNetworks"`
-		Rules           *[]string `json:"rules"`
+		Localhost       *bool           `json:"localhost"`
+		PrivateNetworks *bool           `json:"privateNetworks"`
+		UnixSockets     json.RawMessage `json:"unixSockets"`
+		Rules           *[]string       `json:"rules"`
 	}
 	defer r.Body.Close()
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536))
@@ -26,7 +27,18 @@ func (s *Service) saveBypass(w http.ResponseWriter, r *http.Request) {
 		fail(w, errors.New("Исключения: проверьте формат настроек и размер списка"))
 		return
 	}
-	if err := s.store.SetBypass(engine.Bypass{Localhost: *req.Localhost, PrivateNetworks: *req.PrivateNetworks, Rules: *req.Rules}); err != nil {
+	b := engine.Bypass{Localhost: *req.Localhost, PrivateNetworks: *req.PrivateNetworks, Rules: *req.Rules}
+	var err error
+	switch string(req.UnixSockets) {
+	case "":
+		err = s.store.SetNetworkBypass(b)
+	case "true", "false":
+		b.UnixSockets = string(req.UnixSockets) == "true"
+		err = s.store.SetBypass(b)
+	default:
+		err = errors.New("Исключения: unixSockets должен быть true или false")
+	}
+	if err != nil {
 		fail(w, err)
 		return
 	}
@@ -54,8 +66,8 @@ func bypassCommand(dir string, args []string) error {
 	return output(b)
 }
 
-// CIDRs and ranges stay in the broker: clients disagree on NO_PROXY syntax,
-// and Guard permits a direct socket only for the broker and optional loopback.
+// Domain patterns and IP rules stay in the broker: clients disagree on
+// NO_PROXY syntax. Unix socket access is independent of TCP.
 func noProxy(l Lease) string {
 	if l.Localhost {
 		return "localhost,127.0.0.1,::1"

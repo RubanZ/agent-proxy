@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,11 +15,12 @@ import (
 type Bypass struct {
 	Localhost       bool     `json:"localhost"`
 	PrivateNetworks bool     `json:"privateNetworks"`
+	UnixSockets     bool     `json:"unixSockets"`
 	Rules           []string `json:"rules"`
 }
 
 func DefaultBypass() Bypass {
-	return Bypass{Localhost: true, PrivateNetworks: true, Rules: []string{}}
+	return Bypass{Localhost: true, PrivateNetworks: true, UnixSockets: runtime.GOOS == "darwin", Rules: []string{}}
 }
 
 type ipRule struct {
@@ -41,7 +43,7 @@ func parseRule(s string) (ipRule, string, error) {
 	left, right, interval := strings.Cut(s, "-")
 	a, err := netip.ParseAddr(strings.TrimSpace(left))
 	if err != nil || a.Zone() != "" {
-		return ipRule{}, "", errors.New("укажите IP-адрес, подсеть или диапазон IP")
+		return ipRule{}, "", errors.New("укажите домен, маску *.example.org, IP-адрес, подсеть или диапазон IP")
 	}
 	a = a.Unmap()
 	if !interval {
@@ -61,18 +63,78 @@ func parseRule(s string) (ipRule, string, error) {
 	return ipRule{start: a, end: z}, a.String() + "-" + z.String(), nil
 }
 
+// Match complete DNS labels. Accept ASCII host names (including IDN in
+// Punycode), never URLs, single labels or ambiguous numeric IP spellings.
+func domainName(name string) (string, bool) {
+	name = strings.TrimSuffix(name, ".")
+	if len(name) > 253 || !strings.Contains(name, ".") {
+		return "", false
+	}
+	var hasLetter bool
+	for _, label := range strings.Split(name, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return "", false
+		}
+		hasLetter = false
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			switch {
+			case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z':
+				hasLetter = true
+			case c >= '0' && c <= '9', c == '-':
+			default:
+				return "", false
+			}
+		}
+	}
+	return strings.ToLower(name), hasLetter
+}
+
+func (p bypassPolicy) matchesDomain(host string) bool {
+	if len(p.domains) == 0 {
+		return false
+	}
+	name, ok := domainName(host)
+	if !ok {
+		return false
+	}
+	if p.domains[name] {
+		return true
+	}
+	// A wildcard consumes at least one label. It never includes the apex.
+	for i := range name {
+		if name[i] == '.' && p.domains["*"+name[i:]] {
+			return true
+		}
+	}
+	return false
+}
+
 type bypassPolicy struct {
 	settings Bypass
 	rules    []ipRule
+	domains  map[string]bool
 }
 
 func (b Bypass) compile() (bypassPolicy, error) {
 	if len(b.Rules) > 256 {
 		return bypassPolicy{}, errors.New("Исключения: максимум 256 строк")
 	}
-	p := bypassPolicy{settings: Bypass{Localhost: b.Localhost, PrivateNetworks: b.PrivateNetworks, Rules: []string{}}}
+	p := bypassPolicy{settings: b, domains: make(map[string]bool)}
+	p.settings.Rules = []string{}
 	seen := make(map[string]bool)
 	for i, raw := range b.Rules {
+		host, wildcard := strings.CutPrefix(strings.TrimSpace(raw), "*.")
+		if name, ok := domainName(host); ok {
+			if wildcard {
+				name = "*." + name
+			}
+			if !p.domains[name] {
+				p.domains[name] = true
+				p.settings.Rules = append(p.settings.Rules, name)
+			}
+			continue
+		}
 		rule, label, err := parseRule(raw)
 		if err != nil {
 			return bypassPolicy{}, fmt.Errorf("Исключения: строка %d — %w", i+1, err)
@@ -86,8 +148,8 @@ func (b Bypass) compile() (bypassPolicy, error) {
 	return p, nil
 }
 
-// Match literals only. Never resolve a provider name locally to decide routing.
-// Dial exactly the numeric address checked here, including for localhost.
+// Never resolve names to evaluate IP rules. Only an explicit domain match
+// lets the direct dialer resolve a host. Preserve an absolute name's final dot.
 func (p bypassPolicy) direct(target string) (string, bool) {
 	host, port, err := net.SplitHostPort(target)
 	if err != nil {
@@ -101,6 +163,9 @@ func (p bypassPolicy) direct(target string) (string, bool) {
 		host = "127.0.0.1"
 	}
 	a, err := netip.ParseAddr(host)
+	if err != nil && !strings.HasPrefix(target, "[") && p.matchesDomain(host) {
+		return net.JoinHostPort(host, strconv.Itoa(int(n))), true
+	}
 	if err != nil || a.Zone() != "" {
 		return "", false
 	}
@@ -126,7 +191,12 @@ func (s *Store) Bypass() Bypass {
 	return b
 }
 
-func (s *Store) SetBypass(b Bypass) error {
+func (s *Store) SetBypass(b Bypass) error { return s.saveBypass(b, false) }
+
+// Clients without the Unix socket switch must not undo a concurrent opt-out.
+func (s *Store) SetNetworkBypass(b Bypass) error { return s.saveBypass(b, true) }
+
+func (s *Store) saveBypass(b Bypass, keepUnixSockets bool) error {
 	policy, err := b.compile()
 	if err != nil {
 		return err
@@ -134,6 +204,9 @@ func (s *Store) SetBypass(b Bypass) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	old := s.db.Bypass
+	if keepUnixSockets {
+		policy.settings.UnixSockets = old.UnixSockets
+	}
 	s.db.Bypass = policy.settings
 	if err = s.saveLocked(); err != nil {
 		s.db.Bypass = old

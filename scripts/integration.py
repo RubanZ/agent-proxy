@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import socketserver
 import subprocess
 import tempfile
 import threading
@@ -42,7 +43,7 @@ class Quiet(http.server.BaseHTTPRequestHandler):
 class Origin(Quiet):
     hits = 0
     def do_GET(self):
-        Origin.hits += 1
+        type(self).hits += 1
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b"DIRECT")
@@ -94,11 +95,33 @@ try:
     url = f"http://localhost:{origin.server_port}/"
     local = f"http://127.0.0.1:{origin.server_port}/"
     defaults = json.loads(command("bypass").stdout)
-    assert defaults == {"localhost": True, "privateNetworks": True, "rules": []}
+    assert defaults == {"localhost": True, "privateNetworks": True, "unixSockets": sys.platform == "darwin", "rules": []}
     def local_request(bypass):
         return command("run", "claude", "--", "--silent", "--fail", "--max-time", "3", "--noproxy", bypass, local).stdout
     assert local_request("*") == "DIRECT" and local_request("") == "DIRECT"
-    disabled = {"localhost": False, "privateNetworks": False, "rules": []}
+    disabled = {"localhost": False, "privateNetworks": False, "unixSockets": False, "rules": []}
+    if sys.platform == "darwin":
+        # Independent HTTP endpoint like a CLI's local Unix transport. No real user IPC.
+        class UnixOrigin(Origin):
+            hits = 0
+
+        ipc_path = TEMP_ROOT / "cli.sock"
+        ipc = socketserver.UnixStreamServer(str(ipc_path), UnixOrigin)
+        servers.append(ipc)
+        threading.Thread(target=ipc.serve_forever, daemon=True).start()
+
+        def via_socket(path, ok):
+            return command("run", "claude", "--", "--silent", "--fail", "--max-time", "3",
+                           "--noproxy", "*", "--unix-socket", str(path), "http://localhost/status", ok=ok)
+
+        for tcp in (True, False):
+            for unix in (True, False):
+                command("bypass", "set", value={**disabled, "localhost": tcp, "unixSockets": unix})
+                result = via_socket(ipc_path, unix)
+                if unix:
+                    assert result.stdout == "DIRECT"
+                via_socket(STATE / "core.sock", False)
+        assert UnixOrigin.hits == 2 and Origin.hits == 2
     command("bypass", "set", value=disabled)
     assert local_request("") == "claude"
     command("bypass", "set", value={**disabled, "rules": ["127.0.0.1-127.0.0.5"]})
