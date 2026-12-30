@@ -55,6 +55,9 @@ func dataDir() string {
 }
 func output(v any) error { return json.NewEncoder(os.Stdout).Encode(v) }
 func mainCommand(args []string) error {
+	if runtime.GOOS == "darwin" && filepath.Base(os.Args[0]) == "ssh" {
+		return managedSSH(args)
+	}
 	dir := dataDir()
 	if len(args) >= 2 && args[0] == "--data-dir" {
 		dir = args[1]
@@ -329,6 +332,8 @@ func mainCommand(args []string) error {
 			return e
 		}
 		return output(result)
+	case "_ssh-connect":
+		return sshConnect()
 	case "_guard-probe":
 		return guardProbe(args[1:])
 	case "_child-probe":
@@ -469,6 +474,14 @@ func run(dir, agent string, args []string) error {
 	env = append(env, "NO_PROXY="+local, "no_proxy="+local, "AGENTPROXY_DEV_MANAGED=1")
 	if agent == "claude" {
 		env = append(env, "CLAUDE_CODE_ENABLE_TELEMETRY=1", "OTEL_METRICS_EXPORTER=otlp", "OTEL_LOGS_EXPORTER=none", "OTEL_TRACES_EXPORTER=none", "OTEL_EXPORTER_OTLP_PROTOCOL=http/json", fmt.Sprintf("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT=http://127.0.0.1:%d/v1/metrics", l.Port), "OTEL_EXPORTER_OTLP_METRICS_HEADERS=Authorization=Bearer%20"+l.TelemetryToken, "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative", "OTEL_METRIC_EXPORT_INTERVAL=10000", "OTEL_LOG_USER_PROMPTS=false", "OTEL_LOG_TOOL_DETAILS=false")
+	}
+	if runtime.GOOS == "darwin" && a.Mode == "guarded" {
+		var cleanup func()
+		env, cleanup, e = sshEnvironment(env, self)
+		if e != nil {
+			return errors.New("не удалось подготовить SSH для Sandbox")
+		}
+		defer cleanup()
 	}
 	c.Env = env
 	c.Stdin = os.Stdin

@@ -27,7 +27,9 @@ def main():
         guarded = sys.platform == "darwin"
         if value.get("routingMode") != ("guarded" if guarded else "api") or value.get("descendantIsolationTested") is not guarded:
             raise SmokeFailure("summary-check")
-        report.update(simultaneousRoutes=3, childDirectHits=0, providerRequests=0,
+        if value.get("sshRoutesTested") is not guarded:
+            raise SmokeFailure("summary-check")
+        report.update(sshRoutesTested=guarded, simultaneousRoutes=3, childDirectHits=0, providerRequests=0,
                       descendantIsolationTested=guarded, failureClosed=True, strictBlocked=True,
                       settingsRestart=True)
     except Exception as caught:
