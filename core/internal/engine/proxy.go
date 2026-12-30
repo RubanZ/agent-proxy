@@ -41,6 +41,7 @@ type Broker struct {
 	closed      bool
 	failures    int
 	onMetrics   func([]byte) error
+	onAddons    http.Handler
 	engineClose func()
 }
 
@@ -104,6 +105,21 @@ func (b *Broker) URL() string {
 func (b *Broker) SetMetricsHandler(handler func([]byte) error) {
 	b.mu.Lock()
 	b.onMetrics = handler
+	b.mu.Unlock()
+}
+
+// AddonPath is served on the launch port itself and never forwarded to a proxy.
+const AddonPath = "/v1/addons/"
+
+// SetAddonHandler installs the add-on endpoint. The handler checks its own token:
+// the proxy token is inherited by every child process, so it must not open keys.
+// Its transport follows the launch route; MCP answers may take longer than 30s.
+func (b *Broker) SetAddonHandler(build func(http.RoundTripper) http.Handler) {
+	transport := b.transport.Clone()
+	transport.ResponseHeaderTimeout = 0
+	handler := build(transport)
+	b.mu.Lock()
+	b.onAddons = handler
 	b.mu.Unlock()
 }
 func (b *Broker) TelemetryToken() string { return b.token }
@@ -325,6 +341,18 @@ func stripHop(h http.Header) {
 	}
 }
 func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Clients that ignore a port-qualified NO_PROXY send our own address through us.
+	if strings.HasPrefix(r.URL.Path, AddonPath) && r.Method != "CONNECT" && (!r.URL.IsAbs() || b.listener != nil && r.URL.Host == b.listener.Addr().String()) {
+		b.mu.Lock()
+		handler := b.onAddons
+		b.mu.Unlock()
+		if handler == nil {
+			http.Error(w, "forbidden", 403)
+			return
+		}
+		handler.ServeHTTP(w, r)
+		return
+	}
 	// Some OTLP clients ignore a port-qualified NO_PROXY. Never forward our
 	// own metrics (or the bearer token) to a profile when localhost is off.
 	if r.URL.Path == "/v1/metrics" && r.Method == "POST" && (!r.URL.IsAbs() || b.listener != nil && r.URL.Host == b.listener.Addr().String()) {

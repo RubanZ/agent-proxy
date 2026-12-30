@@ -10,6 +10,9 @@ import (
 	"time"
 )
 
+var codexValueFlags = map[string]bool{"--config": true, "-c": true, "--cd": true, "-C": true, "--model": true, "-m": true, "--profile": true, "-p": true, "--sandbox": true, "-s": true, "--ask-for-approval": true, "-a": true, "--image": true, "-i": true, "--add-dir": true, "--enable": true, "--disable": true, "--env": true, "--local-provider": true}
+var codexCommands = map[string]bool{"exec": true, "e": true, "review": true, "login": true, "logout": true, "mcp": true, "plugin": true, "app-server": true, "remote-control": true, "app": true, "completion": true, "update": true, "doctor": true, "sandbox": true, "debug": true, "queue": true, "archive": true, "delete": true, "migrate-rollouts": true, "migrate-nfs-db": true, "unarchive": true, "exec-server": true, "features": true, "help": true}
+
 // CodexLaunchArgs keeps each managed interactive Codex on its own inherited
 // route. A shared daemon can retain a previous launch's proxy environment.
 // API-only requires the flag even when compatibility cannot be safely probed:
@@ -21,8 +24,6 @@ func CodexLaunchArgs(agent, mode string, args []string, supported bool) []string
 	if agent != "codex" || mode != "guarded" && mode != "api" || mode == "guarded" && !supported {
 		return out
 	}
-	valueFlags := map[string]bool{"--config": true, "-c": true, "--cd": true, "-C": true, "--model": true, "-m": true, "--profile": true, "-p": true, "--sandbox": true, "-s": true, "--ask-for-approval": true, "-a": true, "--image": true, "-i": true, "--add-dir": true, "--enable": true, "--disable": true, "--env": true, "--local-provider": true}
-	commands := map[string]bool{"exec": true, "e": true, "review": true, "login": true, "logout": true, "mcp": true, "plugin": true, "app-server": true, "remote-control": true, "app": true, "completion": true, "update": true, "doctor": true, "sandbox": true, "debug": true, "queue": true, "archive": true, "delete": true, "migrate-rollouts": true, "migrate-nfs-db": true, "unarchive": true, "exec-server": true, "features": true, "help": true}
 	commandSeen := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -36,7 +37,7 @@ func CodexLaunchArgs(agent, mode string, args []string, supported bool) []string
 		}
 		if !commandSeen && !strings.HasPrefix(arg, "-") {
 			commandSeen = true
-			if commands[arg] {
+			if codexCommands[arg] {
 				return out
 			}
 			// agents/resume/fork and a positional initial prompt are interactive.
@@ -49,7 +50,7 @@ func CodexLaunchArgs(agent, mode string, args []string, supported bool) []string
 			}
 			continue
 		}
-		if valueFlags[key] && !inline && i+1 < len(args) {
+		if codexValueFlags[key] && !inline && i+1 < len(args) {
 			i++
 		}
 	}

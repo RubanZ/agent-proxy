@@ -1,6 +1,7 @@
 package main
 
 import (
+	"agentproxy.dev/core/internal/addon"
 	"agentproxy.dev/core/internal/engine"
 	"agentproxy.dev/core/internal/platform"
 	"context"
@@ -35,6 +36,13 @@ type Lease struct {
 	Failures       int    `json:"failures"`
 	broker         *engine.Broker
 	heartbeat      time.Time
+	addons         *addon.Launch
+}
+
+// launchReply adds the add-ons without their keys. /status never includes them.
+type launchReply struct {
+	*Lease
+	Addons *addon.Launch `json:"addons,omitempty"`
 }
 type Service struct {
 	mu          sync.Mutex
@@ -42,7 +50,28 @@ type Service struct {
 	leases      map[string]*Lease
 	stop        chan struct{}
 	secretStore profileSecretStore
+	addonsOnce  sync.Once
+	addonStore  *addon.Manager
 }
+
+// addons opens the registry on first use; a service without add-ons creates nothing.
+func (s *Service) addons() *addon.Manager {
+	s.addonsOnce.Do(func() { s.addonStore = addon.OpenManager(s.store.Directory(), s.profileSecrets()) })
+	return s.addonStore
+}
+
+// closeLease expects s.mu to be held.
+func (s *Service) closeLease(id string) {
+	if l := s.leases[id]; l != nil {
+		l.broker.Close()
+		if l.addons != nil {
+			s.addons().Release(l.addons)
+		}
+		delete(s.leases, id)
+	}
+}
+
+const addonVersion = 1
 
 func serve(dir string) error {
 	if e := platform.CheckPrivateDir(dir); e != nil {
@@ -99,8 +128,7 @@ func (s *Service) expire() {
 	defer s.mu.Unlock()
 	for id, l := range s.leases {
 		if time.Since(l.heartbeat) > 30*time.Second {
-			l.broker.Close()
-			delete(s.leases, id)
+			s.closeLease(id)
 		}
 	}
 }
@@ -128,7 +156,7 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		s.mu.Unlock()
 		config, revision := s.store.ConfigSnapshot()
-		writeJSON(w, map[string]any{"protocolVersion": 2, "engineUpdateVersion": 1, "profileSaveVersion": profileSaveVersion, "configRevision": revision, "coreVersion": version, "running": true, "config": config, "bypass": s.store.Bypass(), "sessions": leases, "usage": s.store.Usage(), "strictAvailable": false, "protection": platform.ProtectionDescription()})
+		writeJSON(w, map[string]any{"protocolVersion": 2, "engineUpdateVersion": 1, "addonVersion": addonVersion, "profileSaveVersion": profileSaveVersion, "configRevision": revision, "coreVersion": version, "running": true, "config": config, "bypass": s.store.Bypass(), "sessions": leases, "usage": s.store.Usage(), "strictAvailable": false, "protection": platform.ProtectionDescription()})
 	case r.Method == "POST" && r.URL.Path == "/profile-save":
 		s.saveProfile(w, r)
 	case r.Method == "POST" && r.URL.Path == "/secret":
@@ -176,9 +204,13 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, c)
+	case r.URL.Path == "/addons":
+		s.handleAddons(w, r)
 	case r.Method == "POST" && r.URL.Path == "/lease":
 		var req struct {
 			Agent string `json:"agent"`
+			// Project is sent only by launches that can connect add-ons.
+			Project string `json:"project"`
 		}
 		if readJSON(r, &req) != nil {
 			fail(w, errors.New("неверный запрос"))
@@ -226,7 +258,23 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		s.leases[id] = l
 		s.mu.Unlock()
-		writeJSON(w, l)
+		if req.Project == "" {
+			writeJSON(w, l)
+			return
+		}
+		// Reading keys may wait for the system storage, so it happens outside the lock.
+		launch := s.addons().Launch(a.ID, req.Project)
+		if launch != nil {
+			b.SetAddonHandler(launch.Handler)
+			s.mu.Lock()
+			if s.leases[id] == l {
+				l.addons = launch
+			} else {
+				defer s.addons().Release(launch)
+			}
+			s.mu.Unlock()
+		}
+		writeJSON(w, launchReply{l, launch.Public()})
 	case r.Method == "POST" && r.URL.Path == "/heartbeat":
 		var req struct {
 			ID string `json:"id"`
@@ -249,10 +297,7 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		readJSON(r, &req)
 		s.mu.Lock()
-		if l := s.leases[req.ID]; l != nil {
-			l.broker.Close()
-			delete(s.leases, req.ID)
-		}
+		s.closeLease(req.ID)
 		s.mu.Unlock()
 		writeJSON(w, map[string]bool{"ok": true})
 	case r.Method == "POST" && r.URL.Path == "/usage":

@@ -25,6 +25,9 @@ var displayName = "AgentProxy Dev"
 
 func main() {
 	if e := mainCommand(os.Args[1:]); e != nil {
+		if exit, ok := e.(*addonExit); ok {
+			os.Exit(max(exit.code, 1))
+		}
 		fmt.Fprintln(os.Stderr, displayName+":", e)
 		code := 1
 		if e, ok := e.(*commandExit); ok && e.code > 0 {
@@ -113,6 +116,7 @@ func mainCommand(args []string) error {
   secret delete <profile-id>
   check <agent>             TCP/TLS доступность выбранного прокси, без API-запроса
   usage import <codex|claude|agy>   JSONL из stdin (только счётчики)
+  addon                     дополнения: MCP, хуки и навыки из Git (addon help)
   diagnose-guard [--localhost] [--unix-sockets]   проверить Sandbox и выбранные исключения
 Глобально: --data-dir /absolute/path или AGENTPROXY_DEV_HOME.
 Режимы: guarded (Sandbox только macOS, иначе запрет), api (proxy env без изоляции потомков), strict (заблокирован до подтверждённой системной защиты).
@@ -315,6 +319,10 @@ func mainCommand(args []string) error {
 			return errors.New("usage import <agent>")
 		}
 		return importUsage(dir, args[2], os.Stdin)
+	case "addon":
+		return addonCommand(dir, args[1:], os.Stdin, os.Stdout)
+	case "_addon":
+		return addonProcess(args[1:])
 	case "diagnose-guard":
 		var local, sockets bool
 		for _, flag := range args[1:] {
@@ -389,6 +397,7 @@ func run(dir, agent string, args []string) error {
 		Config          engine.Config `json:"config"`
 		Bypass          engine.Bypass `json:"bypass"`
 		ProtocolVersion int           `json:"protocolVersion"`
+		AddonVersion    int           `json:"addonVersion"`
 	}
 	if e := request(dir, "GET", "/status", nil, &v); e != nil {
 		return e
@@ -420,8 +429,13 @@ func run(dir, agent string, args []string) error {
 	}
 	args = platform.PrepareAgentArgs(agent, a.Mode, path, args)
 	var l Lease
-	raw, _ := json.Marshal(map[string]string{"agent": agent})
-	if e = request(dir, "POST", "/lease", bytes.NewReader(raw), &l); e != nil {
+	leased := launchReply{Lease: &l}
+	req := map[string]string{"agent": agent}
+	if v.AddonVersion == addonVersion {
+		req["project"] = addonProject(agent, args)
+	}
+	raw, _ := json.Marshal(req)
+	if e = request(dir, "POST", "/lease", bytes.NewReader(raw), &leased); e != nil {
 		return e
 	}
 	id, _ := json.Marshal(map[string]string{"id": l.ID})
@@ -445,6 +459,7 @@ func run(dir, agent string, args []string) error {
 			}
 		}
 	}()
+	args, addonEnv := connectAddons(dir, self, path, l.Port, leased.Addons, args)
 	c := exec.Command(path, args...)
 	if a.Mode == "guarded" {
 		c, e = platform.LaunchGuardCommand(l.Port, l.Localhost, l.UnixSockets, dir, path, args)
@@ -483,7 +498,7 @@ func run(dir, agent string, args []string) error {
 		}
 		defer cleanup()
 	}
-	c.Env = env
+	c.Env = append(env, addonEnv...)
 	c.Stdin = os.Stdin
 	c.Stderr = os.Stderr
 	c.Stdout = os.Stdout
