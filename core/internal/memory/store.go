@@ -26,10 +26,11 @@ const (
 	maxKeywords = 20
 	maxKeyword  = 64
 	maxTerms    = 32
-	// bm25 visits every match, so frequent words must not reach it: 30 000 matches
-	// take about 30 ms, and a word from every second note does not rank anything.
-	maxMatches = 30_000
+	// bm25 visits every match, so frequent words must not reach it: 10 000 matches
+	// take up to 70 ms on a slow computer, and such words rank little anyway.
+	maxMatches = 10_000
 	candidates = 50
+	writeLimit = 3 * time.Second // wait for a lock of another program
 )
 
 // Note is one record. A team store will keep it as one file, so every field is
@@ -102,8 +103,9 @@ const columns = "n.id,n.project,n.title,n.body,n.keywords,n.agent,n.created,n.mo
 const live = "n.superseded_by='' AND n.deleted=''"
 
 type database struct {
-	sql  *sql.DB
-	file string
+	sql    *sql.DB
+	file   string
+	writer chan struct{} // a queue: SQLite's own waiting for a lock is not fair
 }
 
 // dsn never creates the file: a missing store must be reported, not replaced.
@@ -131,7 +133,7 @@ func openDatabase(ctx context.Context, file string, create bool) (*database, err
 		return nil, e
 	}
 	handle.SetMaxOpenConns(4)
-	d := &database{handle, file}
+	d := &database{handle, file, make(chan struct{}, 1)}
 	if create {
 		_, e = handle.ExecContext(ctx, "PRAGMA journal_mode=WAL")
 	}
@@ -178,13 +180,17 @@ func (d *database) migrate(ctx context.Context, create bool) error {
 
 var errDamaged = errors.New("damaged")
 
+func errorCode(e error) int {
+	var s *sqlite.Error
+	if errors.As(e, &s) {
+		return s.Code() & 0xff
+	}
+	return 0
+}
+
 // explain turns storage errors into text for the CLI and the agent.
 func (d *database) explain(e error) error {
-	var s *sqlite.Error
-	code := 0
-	if errors.As(e, &s) {
-		code = s.Code() & 0xff
-	}
+	code := errorCode(e)
 	switch {
 	case e == errDamaged || code == 11 || code == 26:
 		return fmt.Errorf("файл хранилища повреждён, AgentProxy его не меняет: %s", d.file)
@@ -197,7 +203,17 @@ func (d *database) explain(e error) error {
 }
 
 func (d *database) write(ctx context.Context, f func(*sql.Tx) error) error {
+	select {
+	case d.writer <- struct{}{}:
+		defer func() { <-d.writer }()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	started := time.Now()
 	tx, e := d.sql.BeginTx(ctx, nil)
+	for errorCode(e) == 5 && ctx.Err() == nil && time.Since(started) < writeLimit {
+		tx, e = d.sql.BeginTx(ctx, nil)
+	}
 	if e != nil {
 		return e
 	}

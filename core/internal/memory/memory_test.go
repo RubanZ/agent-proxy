@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -346,8 +347,8 @@ func TestBrokenStoreIsKeptAndDoesNotBlock(t *testing.T) {
 	add(t, m, p, Note{Title: "Важная заметка"})
 	s, e := m.Session("claude", p)
 	ok(t, e)
-	var reports []string
-	m.Report = func(text string) { reports = append(reports, text) }
+	var reported atomic.Bool // a hook may give up before SQLite does
+	m.Report = func(string) { reported.Store(true) }
 	file := m.Status(ctx).Stores[0].Path
 
 	// Another program holds the file.
@@ -397,7 +398,7 @@ func TestBrokenStoreIsKeptAndDoesNotBlock(t *testing.T) {
 	if _, e := os.Stat(file); e == nil {
 		t.Error("a missing store was silently created again")
 	}
-	if len(reports) == 0 {
+	if !reported.Load() {
 		t.Error("the failure is not reported")
 	}
 	ok(t, os.WriteFile(filepath.Join(m.dir, "config.json"), []byte("{"), 0600))

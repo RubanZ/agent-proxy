@@ -121,11 +121,14 @@ func (b *addonBench) launch(agent string, args ...string) launchRecord {
 }
 
 // The bench changes the working directory, so builds name the package directory.
+// It also replaces HOME, where Go keeps downloaded modules.
 var packageDir, _ = os.Getwd()
+var userHome, _ = os.UserHomeDir()
 
 func goBuild(out, target string) *exec.Cmd {
 	c := exec.Command("go", "build", "-o", out, target)
 	c.Dir = packageDir
+	c.Env = append(os.Environ(), "HOME="+userHome, "USERPROFILE="+userHome)
 	return c
 }
 
