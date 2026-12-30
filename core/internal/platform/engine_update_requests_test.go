@@ -54,8 +54,12 @@ func TestEngineCheckRefreshAndStatusNeverDownloadArchive(t *testing.T) {
 	}
 	defer func() { http.DefaultTransport = previous }()
 
-	dir := t.TempDir()
-	os.Chmod(dir, 0700)
+	// t.TempDir inherits its parent's ACL on Windows, where Chmod cannot make it
+	// private. Let the product create the data directory, as it does for users.
+	dir := filepath.Join(t.TempDir(), "data")
+	if e := CheckPrivateDir(dir); e != nil {
+		t.Fatal(e)
+	}
 	settle := func() ConnectionEngineStatus {
 		t.Helper()
 		for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
