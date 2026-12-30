@@ -23,6 +23,7 @@ def diagnostics(stdout, stderr):
                "aclError": "DACL" in stderr, "ipcError": "pipe" in stderr}
     phases = {"initialization", "profile-editor", "editor-socks5", "editor-https",
               "editor-invalid", "editor-anonymous", "secret-store", "profile-reopen",
+              "profile-and-agent-regressions",
               "broker-route", "broker-failure", "usage", "guard", "window"}
     classes = {"InvalidOperationException", "JsonException", "TimeoutException",
                "TaskCanceledException", "IOException", "Win32Exception"}

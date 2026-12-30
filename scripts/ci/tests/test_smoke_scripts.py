@@ -94,6 +94,8 @@ class DesktopSmokeTests(SmokeFixture):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.report().get("guiPhase"), "secret-store")
         self.assertEqual(self.report().get("guiErrorClass"), "InvalidOperationException")
+        self.run_smoke(exit_code=1, extra={"desktopSmoke": "failed", "phase": "profile-and-agent-regressions"})
+        self.assertEqual(self.report().get("guiPhase"), "profile-and-agent-regressions")
         result = self.run_smoke(exit_code=1, extra={"phase": CANARY, "errorClass": CANARY})
         self.assertNotIn(CANARY, result.stdout + result.stderr + json.dumps(self.report()))
 
