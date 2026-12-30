@@ -13,7 +13,7 @@ import (
 func GuardProfile(port int) string { return LaunchGuardProfile(port, false, false) }
 
 // IP and DNS rules stay in the broker. The OS grants independent access
-// to loopback TCP and outbound local IPC, never a new listener.
+// to outbound loopback TCP and local Unix IPC. No IP listeners.
 func LaunchGuardProfile(port int, localhost, unixSockets bool) string {
 	ports := strconv.Itoa(port)
 	if localhost {
@@ -21,8 +21,11 @@ func LaunchGuardProfile(port int, localhost, unixSockets bool) string {
 	}
 	var ipc string
 	if unixSockets {
-		// The AgentProxy control socket can change routes and read credentials.
-		ipc = `(allow network-outbound (remote unix-socket (path-regex #"^/")))
+		// Permit filesystem Unix sockets in both roles. Reserve the control
+		// path even while the service is down and nothing is bound to it.
+		ipc = `(allow network-bind (local unix-socket (path-regex #"^/")))
+(deny network-bind (local unix-socket (path-literal (param "AP_CONTROL"))))
+(allow network-outbound (remote unix-socket (path-regex #"^/")))
 (deny network-outbound (remote unix-socket (path-literal (param "AP_CONTROL"))))
 `
 	}

@@ -348,7 +348,11 @@ func mainCommand(args []string) error {
 		if len(args) != 4 {
 			return errors.New("probe")
 		}
-		return output(probeAccess(args[1], args[2], args[3]))
+		result, err := probeAccess(args[1], args[2], args[3])
+		if err != nil {
+			return err
+		}
+		return output(result)
 	default:
 		return errors.New("неизвестная команда; используйте help")
 	}
