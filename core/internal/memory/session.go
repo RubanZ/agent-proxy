@@ -255,7 +255,7 @@ func (s *Session) call(name string, raw json.RawMessage) (any, error) {
 		if e := n.check(); e != nil {
 			return nil, e
 		}
-		n.Commit = head(s.project.Folder)
+		n.Commit = Head(s.project.Folder)
 		e := s.use(callLimit, func(ctx context.Context, d *database) error { return d.add(ctx, &n) })
 		if e != nil {
 			return nil, e

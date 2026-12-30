@@ -466,7 +466,7 @@ func TestProjectIdentity(t *testing.T) {
 	if a, b := key(repo), key(tree); a.Key != b.Key || !strings.HasPrefix(a.Key, "folder:") || b.Root != repo || b.Folder != tree {
 		t.Errorf("without a remote: %+v %+v", a, b)
 	}
-	if head(repo) == "" || head(plain) != "" {
+	if Head(repo) == "" || Head(plain) != "" {
 		t.Error("commit")
 	}
 	git(repo, "remote", "add", "origin", "git@git.example.org:team/app.git")
