@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -282,7 +283,7 @@ func errOtherSource(id string) error {
 	return fmt.Errorf("дополнение %s уже установлено из другого источника: сначала удалите его", id)
 }
 func validAddonID(id string) bool {
-	return nativeName.MatchString(id) && id == strings.ToLower(id) && !strings.Contains(id, "..")
+	return id != MemoryID && nativeName.MatchString(id) && id == strings.ToLower(id) && !strings.Contains(id, "..")
 }
 
 // Confirm installs exactly the version the user has seen: the digest covers the
@@ -545,6 +546,11 @@ func (m *Manager) List() []Status {
 	}
 	return out
 }
+func (m *Manager) Failures(id string) []Failure {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.failures[id])
+}
 func (m *Manager) Damaged() error { m.mu.Lock(); defer m.mu.Unlock(); return m.damaged }
 
 // Report keeps the last failures of an add-on for `addon show`.
@@ -554,7 +560,7 @@ func (m *Manager) Report(id, message string) {
 	m.reportLocked(id, message)
 }
 func (m *Manager) reportLocked(id, message string) {
-	if m.index(id) < 0 {
+	if m.index(id) < 0 && id != MemoryID {
 		return
 	}
 	for l := range m.launches {
@@ -580,8 +586,33 @@ func (m *Manager) reportLocked(id, message string) {
 	m.saveFailures()
 }
 
+// MemoryID is reserved: an add-on from Git cannot take this name.
+const MemoryID = "agentproxy-memory"
+
+// Builtin is a part of AgentProxy that reaches agents the same way as add-ons. The
+// service answers its hooks and its MCP server "memory" itself, without a process.
+type Builtin struct {
+	ID      string
+	Hooks   []string // events
+	Handler http.Handler
+	Failure string // why it cannot be connected
+}
+
+func (m *Manager) builtin(b Builtin, project string) (Active, error) {
+	if b.Failure != "" {
+		return Active{}, errors.New(b.Failure)
+	}
+	cache := filepath.Join(base(m.dir), "builtin", b.ID)
+	a := Active{ID: b.ID, Name: b.ID, Cache: cache, Project: project, Builtin: true, handler: b.Handler}
+	for _, event := range b.Hooks {
+		a.Components.Hooks = append(a.Components.Hooks, Hook{Event: event, Timeout: 1})
+	}
+	a.Components.Servers = []Server{{Name: "memory", Type: "http"}}
+	return a, os.MkdirAll(cache, 0700)
+}
+
 // Launch selects the add-ons for one agent in one project; nil means none.
-func (m *Manager) Launch(agent, project string) *Launch {
+func (m *Manager) Launch(agent, project string, builtin ...Builtin) *Launch {
 	if !slices.Contains(Agents, agent) {
 		return nil
 	}
@@ -591,6 +622,16 @@ func (m *Manager) Launch(agent, project string) *Launch {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	l := &Launch{Agent: agent, Project: project, Token: rand.Text(), manager: m}
+	// Built-ins go first: their output is small and must survive a shared limit.
+	for _, b := range builtin {
+		a, e := m.builtin(b, project)
+		if e != nil {
+			m.reportLocked(b.ID, "не подключено: "+e.Error())
+			l.Warnings = append(l.Warnings, b.ID+" не подключено: "+clean(e.Error()))
+			continue
+		}
+		l.Addons = append(l.Addons, a)
+	}
 	if m.damaged != nil {
 		l.Warnings = append(l.Warnings, m.damaged.Error())
 		return l

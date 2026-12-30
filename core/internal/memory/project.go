@@ -1,0 +1,156 @@
+package memory
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// Project says where a session works. The CLI finds it, not the service: on a Mac
+// the service may have no access to the folder that the user's terminal has.
+type Project struct {
+	Key    string `json:"key"`            // repository address or folder:<path>
+	Folder string `json:"folder"`         // selects the store
+	Root   string `json:"root,omitempty"` // main working copy of a worktree
+}
+
+func git(ctx context.Context, dir string, args ...string) (string, error) {
+	c := exec.CommandContext(ctx, "git", args...)
+	c.Dir = dir
+	c.WaitDelay = 100 * time.Millisecond
+	for _, item := range os.Environ() {
+		// A parent git process may point these at another repository.
+		if !strings.HasPrefix(item, "GIT_") || strings.HasPrefix(item, "GIT_CONFIG_") {
+			c.Env = append(c.Env, item)
+		}
+	}
+	out, e := c.Output()
+	return strings.TrimSpace(string(out)), e
+}
+
+// Head is the current commit of a folder, empty outside Git.
+func Head(dir string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	commit, e := git(ctx, dir, "rev-parse", "--verify", "-q", "HEAD")
+	if e != nil {
+		return ""
+	}
+	return commit
+}
+
+// Identify gives every working copy of a repository the same key.
+func Identify(ctx context.Context, dir string) (Project, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	dir, e := filepath.Abs(dir)
+	if e == nil {
+		dir, e = filepath.EvalSymlinks(dir)
+	}
+	if e != nil {
+		return Project{}, errors.New("папка проекта не найдена")
+	}
+	p := Project{Key: "folder:" + filepath.ToSlash(dir), Folder: dir}
+	inside := false
+	for at := dir; ; at = filepath.Dir(at) {
+		if _, e := os.Lstat(filepath.Join(at, ".git")); e == nil {
+			inside = true
+		}
+		if inside || filepath.Dir(at) == at {
+			break
+		}
+	}
+	if !inside {
+		return p, nil
+	}
+	common, e := git(ctx, dir, "rev-parse", "--git-common-dir")
+	if e != nil {
+		// Falling back to the folder would split the notes of one project.
+		return Project{}, errors.New("git не смог прочитать репозиторий проекта")
+	}
+	if !filepath.IsAbs(common) {
+		common = filepath.Join(dir, common)
+	}
+	if real, e := filepath.EvalSymlinks(common); e == nil {
+		common = real
+	}
+	p.Root = strings.TrimSuffix(common, string(filepath.Separator)+".git")
+	p.Key = "folder:" + filepath.ToSlash(p.Root)
+	remotes, e := git(ctx, dir, "remote")
+	if e != nil {
+		return Project{}, errors.New("git не смог прочитать адрес репозитория")
+	}
+	names := strings.Fields(remotes)
+	if len(names) == 0 {
+		return p, nil
+	}
+	name := names[0]
+	for _, n := range names {
+		if n == "origin" {
+			name = n
+		}
+	}
+	address, e := git(ctx, dir, "remote", "get-url", name)
+	if e != nil {
+		return Project{}, errors.New("git не смог прочитать адрес репозитория")
+	}
+	if key := repository(ctx, address); key != "" {
+		p.Key = key
+	}
+	return p, nil
+}
+
+var scp = regexp.MustCompile(`^(?:[^@/\\:]+@)?([A-Za-z0-9._-]{2,}):(.+)$`)
+
+// repository reduces SSH and HTTPS addresses to host/path without credentials. An
+// empty result means a local repository. Ports differ between the two protocols of
+// one server, and letter case rarely matters, so both are ignored.
+func repository(ctx context.Context, address string) string {
+	var host, path string
+	ssh := false
+	if u, e := url.Parse(address); e == nil && u.Host != "" && u.Scheme != "file" {
+		host, path, ssh = u.Hostname(), u.Path, strings.Contains(u.Scheme, "ssh")
+	} else if m := scp.FindStringSubmatch(address); m != nil && !strings.Contains(address, "://") {
+		host, path, ssh = m[1], m[2], true
+	} else {
+		return ""
+	}
+	if ssh && !strings.Contains(host, ".") {
+		// A name from the user's SSH settings, often one per account.
+		c := exec.CommandContext(ctx, "ssh", "-G", "--", host)
+		c.WaitDelay = 100 * time.Millisecond
+		out, _ := c.Output()
+		for _, line := range strings.Split(string(out), "\n") {
+			if real, ok := strings.CutPrefix(strings.TrimSpace(line), "hostname "); ok {
+				host = real
+			}
+		}
+	}
+	host, path = strings.ToLower(host), strings.ToLower(strings.Trim(path, "/"))
+	path = strings.TrimSuffix(path, ".git")
+	switch host {
+	case "ssh.github.com":
+		host = "github.com"
+	case "altssh.gitlab.com":
+		host = "gitlab.com"
+	case "altssh.bitbucket.org":
+		host = "bitbucket.org"
+	case "ssh.dev.azure.com":
+		host, path = "dev.azure.com", strings.TrimPrefix(path, "v3/")
+	case "dev.azure.com":
+		path = strings.Replace(path, "/_git/", "/", 1)
+	}
+	if !ssh {
+		path = strings.TrimPrefix(path, "scm/") // Bitbucket Server
+	}
+	if path == "" {
+		return ""
+	}
+	return host + "/" + path
+}

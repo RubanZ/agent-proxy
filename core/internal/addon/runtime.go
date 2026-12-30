@@ -31,6 +31,22 @@ type Runner struct {
 	Agent  string
 	Fetch  func(id, event string) ([]Active, error)
 	Report func(id, message string)
+	// Builtin asks the service for the answer of a built-in hook; empty means none.
+	Builtin func(ctx context.Context, id, event string, input []byte) []byte
+	Only    string // the built-in that is alone in this launch
+}
+
+// builtinTimeout with the start of our own process stays under a second.
+const builtinTimeout = 800 * time.Millisecond
+
+// BuiltinHook never fails: without an answer the agent just continues.
+func (r *Runner) BuiltinHook(ctx context.Context, id, event string, stdin io.Reader, stdout io.Writer) {
+	ctx, cancel := context.WithTimeout(ctx, builtinTimeout)
+	defer cancel()
+	raw, e := io.ReadAll(io.LimitReader(stdin, maxEvent))
+	if e == nil {
+		stdout.Write(r.Builtin(ctx, id, event, raw))
+	}
 }
 
 // NewRunner talks to the service through the launch port.
@@ -60,7 +76,23 @@ func NewRunner(agent string) (*Runner, error) {
 		}
 		return json.NewDecoder(resp.Body).Decode(out)
 	}
-	return &Runner{Agent: agent, Fetch: func(id, event string) ([]Active, error) {
+	return &Runner{Agent: agent, Only: os.Getenv(OnlyVariable), Builtin: func(ctx context.Context, id, event string, input []byte) []byte {
+		q, e := http.NewRequestWithContext(ctx, "POST", address+"/builtin/"+id+"/"+event, bytes.NewReader(input))
+		if e != nil {
+			return nil
+		}
+		q.Header.Set("Authorization", "Bearer "+token)
+		resp, e := client.Do(q)
+		if e != nil {
+			return nil
+		}
+		defer resp.Body.Close()
+		raw, e := io.ReadAll(io.LimitReader(resp.Body, maxHookOutput))
+		if e != nil || resp.StatusCode != 200 {
+			return nil
+		}
+		return raw
+	}, Fetch: func(id, event string) ([]Active, error) {
 		var out []Active
 		e := call("runtime", map[string]string{"id": id, "event": event}, &out)
 		return out, e
@@ -76,7 +108,7 @@ func (a Active) places() map[string]string {
 // environ drops the launch token and adds keys of this add-on only.
 func (a Active) environ() []string {
 	env := slices.DeleteFunc(os.Environ(), func(item string) bool {
-		return strings.HasPrefix(item, URLVariable+"=") || strings.HasPrefix(item, TokenVariable+"=")
+		return strings.HasPrefix(item, URLVariable+"=") || strings.HasPrefix(item, TokenVariable+"=") || strings.HasPrefix(item, OnlyVariable+"=")
 	})
 	for k, v := range a.Keys {
 		env = append(env, k+"="+v, "CLAUDE_PLUGIN_OPTION_"+strings.ToUpper(k)+"="+v)
@@ -368,6 +400,10 @@ func (r *Runner) Event(ctx context.Context, event string, stdin io.Reader, stdou
 	if e != nil {
 		return e
 	}
+	if r.Only != "" {
+		r.BuiltinHook(ctx, r.Only, event, bytes.NewReader(raw), stdout)
+		return nil
+	}
 	addons, e := r.Fetch("", event)
 	if e != nil {
 		return e
@@ -466,6 +502,11 @@ func (r *Runner) run(ctx context.Context, a Active, h Hook, input []byte) *resul
 		if input = toPortable(h.Event, input); input == nil {
 			return nil
 		}
+	}
+	if a.Builtin {
+		var out bytes.Buffer
+		r.BuiltinHook(ctx, a.ID, h.Event, bytes.NewReader(input), &out)
+		return &result{id: a.ID, stdout: out.Bytes()}
 	}
 	fail := func(format string, args ...any) *result {
 		r.Report(a.ID, "хук "+h.Event+": "+fmt.Sprintf(format, args...))

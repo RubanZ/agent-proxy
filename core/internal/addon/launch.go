@@ -28,6 +28,10 @@ const Prefix = engine.AddonPath
 const URLVariable = "AGENTPROXY_ADDON_URL"
 const TokenVariable = "AGENTPROXY_ADDON_TOKEN"
 
+// OnlyVariable names a built-in that is alone in the launch: its hooks then need no
+// list of add-ons from the service.
+const OnlyVariable = "AGENTPROXY_ADDON_ONLY"
+
 // Launch is the set of add-ons frozen for one agent session.
 type Launch struct {
 	Agent    string   `json:"agent"`
@@ -48,6 +52,8 @@ type Active struct {
 	Components Components        `json:"components"`
 	Plain      []string          `json:"plain,omitempty"` // options that are not secret
 	Keys       map[string]string `json:"keys,omitempty"`
+	Builtin    bool              `json:"builtin,omitempty"` // answered by the service itself
+	handler    http.Handler
 }
 
 // Public is the launch without keys: the CLI builds arguments from it.
@@ -90,6 +96,17 @@ func (l *Launch) Handler(transport http.RoundTripper) http.Handler {
 			l.remote(w, r, rest, transport)
 			return
 		}
+		if rest, ok := strings.CutPrefix(path, "builtin/"); ok {
+			id, _, _ := strings.Cut(rest, "/")
+			for _, a := range l.pick(id, "") {
+				if a.Builtin {
+					a.handler.ServeHTTP(w, r)
+					return
+				}
+			}
+			http.NotFound(w, r)
+			return
+		}
 		var in struct{ ID, Event, Message string }
 		if r.Method != "POST" || json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&in) != nil {
 			http.Error(w, "bad request", 400)
@@ -116,6 +133,10 @@ func (l *Launch) remote(w http.ResponseWriter, r *http.Request, path string, tra
 	id, _ = url.PathUnescape(id)
 	name, _ = url.PathUnescape(name)
 	for _, a := range l.pick(id, "") {
+		if a.Builtin {
+			a.handler.ServeHTTP(w, r)
+			return
+		}
 		for _, s := range a.Components.Servers {
 			if s.Name != name || s.Type != "http" || !throughService(a, s) {
 				continue
@@ -177,7 +198,9 @@ func (a Active) key(name string) (string, bool) {
 }
 
 // throughService: agents would expand ${...} themselves, from their own environment.
-func throughService(a Active, s Server) bool { return s.Type == "http" && usesReferences(s) }
+func throughService(a Active, s Server) bool {
+	return s.Type == "http" && (a.Builtin || usesReferences(s))
+}
 
 // expandText resolves ${NAME} and ${NAME:-default}; a missing value is an error.
 func expandText(v string, lookup func(string) (string, bool)) (string, error) {
@@ -245,7 +268,11 @@ func Prepare(l *Launch, o Options) ([]string, []string, []string) {
 		args, more = codexArgs(l, o)
 		warnings = append(warnings, more...)
 	}
-	return args, []string{URLVariable + "=" + o.URL, TokenVariable + "=" + l.Token}, warnings
+	env := []string{URLVariable + "=" + o.URL, TokenVariable + "=" + l.Token}
+	if l.Agent == "codex" && len(l.Addons) == 1 && l.Addons[0].Builtin {
+		env = append(env, OnlyVariable+"="+l.Addons[0].ID)
+	}
+	return args, env, warnings
 }
 
 func shellQuote(s string) string {
@@ -345,6 +372,9 @@ func claudeView(a Active, self string) (string, error) {
 		hooks := map[string][]any{}
 		for i, h := range a.Components.Hooks {
 			item := map[string]any{"type": "command", "command": fmt.Sprintf("%s _addon hook %s %d", shellQuote(self), a.ID, i)}
+			if a.Builtin {
+				item["command"] = fmt.Sprintf("%s _addon builtin %s %s", shellQuote(self), a.ID, h.Event)
+			}
 			for k, v := range h.Extra {
 				item[k] = v
 			}

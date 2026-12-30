@@ -117,6 +117,7 @@ func mainCommand(args []string) error {
   check <agent>             TCP/TLS доступность выбранного прокси, без API-запроса
   usage import <codex|claude|agy>   JSONL из stdin (только счётчики)
   addon                     дополнения: MCP, хуки и навыки из Git (addon help)
+  memory                    общие заметки Claude Code и Codex (memory help)
   diagnose-guard [--localhost] [--unix-sockets]   проверить Sandbox и выбранные исключения
 Глобально: --data-dir /absolute/path или AGENTPROXY_DEV_HOME.
 Режимы: guarded (Sandbox только macOS, иначе запрет), api (proxy env без изоляции потомков), strict (заблокирован до подтверждённой системной защиты).
@@ -321,6 +322,8 @@ func mainCommand(args []string) error {
 		return importUsage(dir, args[2], os.Stdin)
 	case "addon":
 		return addonCommand(dir, args[1:], os.Stdin, os.Stdout)
+	case "memory":
+		return memoryCommand(dir, args[1:], os.Stdin, os.Stdout)
 	case "_addon":
 		return addonProcess(args[1:])
 	case "diagnose-guard":
@@ -402,6 +405,8 @@ func run(dir, agent string, args []string) error {
 		Bypass          engine.Bypass `json:"bypass"`
 		ProtocolVersion int           `json:"protocolVersion"`
 		AddonVersion    int           `json:"addonVersion"`
+		MemoryVersion   int           `json:"memoryVersion"`
+		MemoryEnabled   bool          `json:"memoryEnabled"`
 	}
 	if e := request(dir, "GET", "/status", nil, &v); e != nil {
 		return e
@@ -434,9 +439,15 @@ func run(dir, agent string, args []string) error {
 	args = platform.PrepareAgentArgs(agent, a.Mode, path, args)
 	var l Lease
 	leased := launchReply{Lease: &l}
-	req := map[string]string{"agent": agent}
+	req := map[string]any{"agent": agent}
 	if v.AddonVersion == addonVersion {
-		req["project"] = addonProject(agent, args)
+		folder := addonProject(agent, args)
+		req["project"] = folder
+		if v.MemoryVersion == memoryVersion && v.MemoryEnabled && agent != "agy" {
+			if p := memoryProject(folder); p != nil {
+				req["memory"] = p
+			}
+		}
 	}
 	raw, _ := json.Marshal(req)
 	if e = request(dir, "POST", "/lease", bytes.NewReader(raw), &leased); e != nil {

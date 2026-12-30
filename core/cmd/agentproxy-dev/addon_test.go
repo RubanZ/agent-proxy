@@ -38,6 +38,7 @@ type addonBench struct {
 	t               *testing.T
 	dir, fake, work string
 	repo            string
+	service         *Service
 	proxied         *atomic.Int64
 }
 
@@ -161,7 +162,7 @@ func newAddonBench(t *testing.T, mode string) *addonBench {
 	t.Cleanup(proxy.Close)
 
 	dir, service, _ := mk(t, nil)
-	b.dir = dir
+	b.dir, b.service = dir, service
 	c := engine.DefaultConfig()
 	c.Profiles = []engine.Profile{{ID: "p", Name: "p", Endpoint: proxy.URL}}
 	for i := range c.Agents {

@@ -3,6 +3,7 @@ package main
 import (
 	"agentproxy.dev/core/internal/addon"
 	"agentproxy.dev/core/internal/engine"
+	"agentproxy.dev/core/internal/memory"
 	"agentproxy.dev/core/internal/platform"
 	"context"
 	"crypto/sha256"
@@ -52,6 +53,8 @@ type Service struct {
 	secretStore profileSecretStore
 	addonsOnce  sync.Once
 	addonStore  *addon.Manager
+	memoryOnce  sync.Once
+	memoryStore *memory.Manager
 }
 
 // addons opens the registry on first use; a service without add-ons creates nothing.
@@ -118,6 +121,7 @@ func serve(dir string) error {
 		lease.broker.Close()
 	}
 	s.mu.Unlock()
+	s.memory().Close()
 	if e == http.ErrServerClosed {
 		return nil
 	}
@@ -156,7 +160,7 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		s.mu.Unlock()
 		config, revision := s.store.ConfigSnapshot()
-		writeJSON(w, map[string]any{"protocolVersion": 2, "engineUpdateVersion": 1, "addonVersion": addonVersion, "profileSaveVersion": profileSaveVersion, "configRevision": revision, "coreVersion": version, "running": true, "config": config, "bypass": s.store.Bypass(), "sessions": leases, "usage": s.store.Usage(), "strictAvailable": false, "protection": platform.ProtectionDescription()})
+		writeJSON(w, map[string]any{"protocolVersion": 2, "engineUpdateVersion": 1, "addonVersion": addonVersion, "memoryVersion": memoryVersion, "memoryEnabled": s.memory().Wanted(), "profileSaveVersion": profileSaveVersion, "configRevision": revision, "coreVersion": version, "running": true, "config": config, "bypass": s.store.Bypass(), "sessions": leases, "usage": s.store.Usage(), "strictAvailable": false, "protection": platform.ProtectionDescription()})
 	case r.Method == "POST" && r.URL.Path == "/profile-save":
 		s.saveProfile(w, r)
 	case r.Method == "POST" && r.URL.Path == "/secret":
@@ -206,11 +210,15 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, c)
 	case r.URL.Path == "/addons":
 		s.handleAddons(w, r)
+	case r.URL.Path == "/memory":
+		s.handleMemory(w, r)
 	case r.Method == "POST" && r.URL.Path == "/lease":
 		var req struct {
 			Agent string `json:"agent"`
 			// Project is sent only by launches that can connect add-ons.
 			Project string `json:"project"`
+			// Memory is sent only while memory is on.
+			Memory *memory.Project `json:"memory"`
 		}
 		if readJSON(r, &req) != nil {
 			fail(w, errors.New("неверный запрос"))
@@ -263,7 +271,7 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Reading keys may wait for the system storage, so it happens outside the lock.
-		launch := s.addons().Launch(a.ID, req.Project)
+		launch := s.addons().Launch(a.ID, req.Project, s.memoryAddon(a.ID, req.Memory)...)
 		if launch != nil {
 			b.SetAddonHandler(launch.Handler)
 			s.mu.Lock()
