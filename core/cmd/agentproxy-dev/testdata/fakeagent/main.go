@@ -42,6 +42,10 @@ func main() {
 		out, _ := json.Marshal(map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": "SessionStart",
 			"additionalContext": fmt.Sprintf("hook args=%q token=%q launch=%q stdin=%s", os.Args[1:], os.Getenv("DEMO_TOKEN"), os.Getenv("AGENTPROXY_ADDON_TOKEN"), in)}})
 		os.Stdout.Write(out)
+	case len(args) == 2 && args[0] == "late":
+		time.Sleep(time.Second)
+		in, _ := io.ReadAll(os.Stdin)
+		check(os.WriteFile(args[1], append(in, os.Getenv("DEMO_TOKEN")...), 0600))
 	case len(args) > 0 && args[0] == "fail":
 		fmt.Fprintln(os.Stderr, "synthetic failure")
 		os.Exit(3)
@@ -164,6 +168,13 @@ func agent(args []string) {
 		if a == "--plugin-dir" {
 			claude(&r, args[i+1], event)
 		}
+	}
+	// A background hook outlives the event, not the session.
+	for i := 0; os.Getenv("FAKE_WAIT") != "" && i < 200; i++ {
+		if info, e := os.Stat(os.Getenv("FAKE_WAIT")); e == nil && info.Size() > 0 {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 	raw, e := json.Marshal(r)
 	check(e)
