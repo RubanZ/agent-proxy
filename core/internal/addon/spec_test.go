@@ -3,6 +3,7 @@ package addon
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -201,5 +202,27 @@ func TestFactsShowCommandsAndUnpinnedCode(t *testing.T) {
 	warnings := strings.Join(s.Warnings, "\n")
 	if !strings.Contains(warnings, "commands") || !strings.Contains(warnings, "навык a") {
 		t.Errorf("warnings: %s", warnings)
+	}
+}
+
+func TestComponentsDescribeTheSameThingsAsFacts(t *testing.T) {
+	both := Components{Hooks: []Hook{{Event: "Stop", Matcher: "x", Command: "sh stop.sh"}}, Servers: []Server{{Name: "db", Type: "stdio", Command: "npx", Args: []string{"-y", "db"}}}}
+	s := Spec{Name: "demo", Claude: both, Codex: both}
+	s.Claude.Skills = []Skill{{Name: "review", Description: "Look\ncloser"}}
+	got := s.Components()
+	want := []Component{
+		{Kind: "hook", Title: "Stop [x]", Detail: "sh stop.sh", Agents: []string{"claude", "codex"}},
+		{Kind: "mcp", Title: "db", Detail: "npx -y db", Agents: []string{"claude", "codex"}, Unpinned: true},
+		{Kind: "skill", Title: "review", Detail: "Look closer", Agents: []string{"claude"}},
+	}
+	facts := s.Facts()
+	if len(got) != len(want) || len(facts) != len(want) {
+		t.Fatalf("components %+v, facts %q", got, facts)
+	}
+	for i := range want {
+		want[i].Fact = facts[i]
+		if !reflect.DeepEqual(got[i], want[i]) {
+			t.Errorf("component %+v, want %+v", got[i], want[i])
+		}
 	}
 }

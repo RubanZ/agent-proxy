@@ -22,6 +22,11 @@ final class AppModel: ObservableObject {
     @Published var profileSmokeDone = false
     @Published var profileSmokeFailed = false
     @Published var connectionEngine: ConnectionEngineStatus?
+    @Published var addons: [Addon] = []
+    @Published var addonsState = AddonsState.unknown
+    @Published var addonOpen: String?
+    @Published var addonDraft = AddonDraft()
+    var addonLoads = 0
     let bridge: CLIBridge
     private var polling: Task<Void, Never>?
     init(bridge: CLIBridge = .bundled()) {
@@ -64,6 +69,7 @@ final class AppModel: ObservableObject {
         }
         // Detection does not need a running core (including failed/old-core startup).
         do { try await discoverAgents() } catch { self.error = error.localizedDescription }
+        await loadAddons()
         if polling == nil {
             polling = Task { [weak self] in
                 while !Task.isCancelled {
@@ -134,6 +140,7 @@ final class AppModel: ObservableObject {
         }
         try await self.fetch()
         try await self.discoverAgents()
+        await self.loadAddons()
     } }
     // Explicit, read-only recovery. Restarting a core never establishes whether
     // an operation committed: only its durable receipt can confirm that.

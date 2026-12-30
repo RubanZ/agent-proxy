@@ -58,18 +58,19 @@ type Status struct {
 type Preview struct {
 	ID string `json:"id"`
 	Source
-	Commit         string   `json:"commit"`
-	Digest         string   `json:"digest"`
-	Version        string   `json:"version,omitempty"`
-	Description    string   `json:"description,omitempty"`
-	License        string   `json:"license,omitempty"`
-	Facts          []string `json:"facts"`
-	Keys           []Key    `json:"keys,omitempty"`
-	Warnings       []string `json:"warnings,omitempty"`
-	PreviousCommit string   `json:"previousCommit,omitempty"`
-	Added          []string `json:"added,omitempty"`
-	Removed        []string `json:"removed,omitempty"`
-	Files          []string `json:"files,omitempty"`
+	Commit         string      `json:"commit"`
+	Digest         string      `json:"digest"`
+	Version        string      `json:"version,omitempty"`
+	Description    string      `json:"description,omitempty"`
+	License        string      `json:"license,omitempty"`
+	Facts          []string    `json:"facts"`
+	Components     []Component `json:"components"`
+	Keys           []Key       `json:"keys,omitempty"`
+	Warnings       []string    `json:"warnings,omitempty"`
+	PreviousCommit string      `json:"previousCommit,omitempty"`
+	Added          []string    `json:"added,omitempty"`
+	Removed        []string    `json:"removed,omitempty"`
+	Files          []string    `json:"files,omitempty"`
 }
 type SecretStore interface {
 	ReadSecret(string) (engine.Credentials, error)
@@ -199,8 +200,9 @@ func inspect(src string, meta staged) (Spec, map[string]string, string, error) {
 }
 
 // Stage downloads a version next to the installed one and describes it. It runs in
-// the CLI, with the user's Git access, and changes nothing that launches use.
-func Stage(ctx context.Context, dir string, source Source, installed *Entry) (Preview, error) {
+// the CLI, with the user's Git access, and changes nothing that launches use. A new
+// source may turn out to be one of the known add-ons; then it is shown as an update.
+func Stage(ctx context.Context, dir string, source Source, installed *Entry, known ...Entry) (Preview, error) {
 	staging := filepath.Join(base(dir), "staging")
 	if e := os.MkdirAll(staging, 0700); e != nil {
 		return Preview{}, e
@@ -226,7 +228,12 @@ func Stage(ctx context.Context, dir string, source Source, installed *Entry) (Pr
 		return Preview{}, e
 	}
 	id := strings.ToLower(spec.Name)
-	p := Preview{ID: id, Source: source, Commit: commit, Digest: digest, Version: clean(spec.Version), Description: clean(spec.Description), License: clean(spec.License), Facts: spec.Facts(), Keys: spec.Keys, Warnings: append(warnings, spec.Warnings...)}
+	p := Preview{ID: id, Source: source, Commit: commit, Digest: digest, Version: clean(spec.Version), Description: clean(spec.Description), License: clean(spec.License), Facts: spec.Facts(), Components: spec.Components(), Keys: spec.Keys, Warnings: append(warnings, spec.Warnings...)}
+	if i := slices.IndexFunc(known, func(e Entry) bool { return e.ID == id }); installed == nil && i >= 0 {
+		if installed = &known[i]; installed.URL != source.URL || installed.Path != source.Path {
+			return Preview{}, errOtherSource(id)
+		}
+	}
 	if installed != nil {
 		if installed.ID != id {
 			return Preview{}, fmt.Errorf("имя дополнения изменилось с %s на %s: удалите старое и установите новое", installed.ID, id)
@@ -271,6 +278,9 @@ func Stage(ctx context.Context, dir string, source Source, installed *Entry) (Pr
 	return p, os.Rename(tmp, target)
 }
 
+func errOtherSource(id string) error {
+	return fmt.Errorf("дополнение %s уже установлено из другого источника: сначала удалите его", id)
+}
 func validAddonID(id string) bool {
 	return nativeName.MatchString(id) && id == strings.ToLower(id) && !strings.Contains(id, "..")
 }
@@ -305,7 +315,7 @@ func (m *Manager) Confirm(id, digest string) (Entry, error) {
 	if i >= 0 {
 		entry = m.entries[i]
 		if entry.URL != meta.URL || entry.Path != meta.Path {
-			return Entry{}, fmt.Errorf("дополнение %s уже установлено из другого источника: сначала удалите его", id)
+			return Entry{}, errOtherSource(id)
 		}
 	}
 	rel := filepath.Join("pkg", id, digest[:16]+"-"+strings.ToLower(rand.Text()[:6]))
@@ -397,6 +407,21 @@ func (m *Manager) Enable(id string, agents, projects []string) (Entry, error) {
 func (m *Manager) Disable(id string) error {
 	_, e := m.change(id, func(e *Entry) error { e.Enabled = false; return nil })
 	return e
+}
+
+// Discard deletes a downloaded version that was not confirmed. Unlike Remove, it
+// can never touch an installed add-on.
+func (m *Manager) Discard(id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !validAddonID(id) {
+		return errors.New("неверное имя дополнения")
+	}
+	staging := filepath.Join(base(m.dir), "staging", id)
+	if _, e := os.Stat(staging); e != nil {
+		return errors.New("нет скачанной версии для удаления")
+	}
+	return os.RemoveAll(staging)
 }
 func (m *Manager) Remove(id string) error {
 	m.mu.Lock()

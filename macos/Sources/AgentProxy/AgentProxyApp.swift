@@ -12,6 +12,7 @@ struct AgentProxyApp: App {
         if env["AGENTPROXY_DEV_SMOKE_PROFILE"] == "1" {
             for _ in 0..<200 { if model.profileSmokeDone { break }; try? await Task.sleep(for: .milliseconds(100)) }
         }
+        let addonFlow = await smokeAddon(env)
         try? await Task.sleep(for: .seconds(1))
         guard let window = NSApplication.shared.windows.first(where: { $0.title == AppIdentity.name }), let view = window.contentView,
               let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
@@ -19,7 +20,7 @@ struct AgentProxyApp: App {
         if let png = bitmap.representation(using: .png, properties: [:]) {
             do {
                 try png.write(to: URL(fileURLWithPath: path), options: .atomic)
-                let result: [String: Any] = ["windowVisible": window.isVisible, "width": view.bounds.width, "height": view.bounds.height, "coreRunning": model.running, "agents": model.config.agents.count, "profiles": model.config.profiles.count, "error": model.error ?? "", "profileEditorPassed": model.profileSmokeDone && !model.profileSmokeFailed]
+                let result: [String: Any] = ["windowVisible": window.isVisible, "width": view.bounds.width, "height": view.bounds.height, "coreRunning": model.running, "agents": model.config.agents.count, "profiles": model.config.profiles.count, "addons": model.addons.count, "addonsReady": model.addonsState == .ready, "addonFlowPassed": addonFlow, "error": model.error ?? "", "profileEditorPassed": model.profileSmokeDone && !model.profileSmokeFailed]
                 if ConnectionAcceptance.enabled, let directory = env["AGENTPROXY_DEV_ACCEPTANCE_DIR"] {
                     let safe: [String:Any] = ["windowVisible":window.isVisible,"profiles":model.config.profiles.count,"profileEditorPassed":model.profileSmokeDone && !model.profileSmokeFailed,"listVisible":ConnectionAcceptance.visibleProfile(),"engineReady":model.connectionEngine?.state == "ready","phase":ConnectionAcceptance.phase,"saveAction":ConnectionAcceptance.saveAction]
                     try JSONSerialization.data(withJSONObject:safe,options:.sortedKeys).write(to:URL(fileURLWithPath:directory).appendingPathComponent("macos-result.json"),options:.atomic)
@@ -27,7 +28,23 @@ struct AgentProxyApp: App {
                 if let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]), let text = String(data: data, encoding: .utf8) { print(text) }
             } catch { print("capture failed") }
         }
+        if addonFlow { try? await model.removeAddon("smoke-addon") } // вместе с ключом в Keychain
         if ProcessInfo.processInfo.arguments.contains("--smoke") { NSApplication.shared.terminate(nil) }
+    }
+    /// Весь путь через настоящие CLI, службу и Keychain, только в отдельном каталоге данных проверки.
+    @MainActor private func smokeAddon(_ env: [String: String]) async -> Bool {
+        guard env["AGENTPROXY_DEV_SMOKE"] == "1", let url = env["AGENTPROXY_DEV_SMOKE_ADDON"], model.bridge.dataDirectory.path.contains("smoke") else { return false }
+        do {
+            let preview = try await model.previewAddon(AddonDraft(url: url))
+            guard model.addons.isEmpty, preview.id == "smoke-addon", preview.components.count == 2, preview.keys?.map(\.name) == ["SMOKE_TOKEN"] else { return false }
+            try await model.confirmAddon(preview)
+            guard model.addons.first?.enabled == false, model.addons.first?.missingKeys == ["SMOKE_TOKEN"] else { return false }
+            try await model.setAddonKey(preview.id, "SMOKE_TOKEN", value: "synthetic")
+            try await model.enableAddon(preview.id, agents: ["codex"], projects: [model.bridge.dataDirectory.path])
+            let update = try await model.previewAddonUpdate(preview.id, ref: "")
+            guard let addon = model.addons.first else { return false }
+            return addon.enabled && addon.agents == ["codex"] && addon.projects?.count == 1 && addon.keysSet == ["SMOKE_TOKEN"] && !addon.needsAttention && update.digest == addon.digest && update.isUpdate
+        } catch { model.error = error.localizedDescription; return false }
     }
     private var captureTheme: ColorScheme? {
         switch ProcessInfo.processInfo.environment["AGENTPROXY_DEV_APPEARANCE"] { case "dark": .dark; case "light": .light; default: nil }
@@ -68,6 +85,13 @@ struct MenuContent: View {
         }
         if model.visibleAgents.isEmpty { Text(model.agentsEmptyMessage) }
         Button("Настроить агентов") { model.selection = "agents"; openWindow(id: "main") }
+        Menu("Дополнения") {
+            ForEach(model.addons) { addon in
+                Button("\(addon.name) · \(addon.shortState)") { model.openAddon(addon.id); openWindow(id: "main") }
+            }
+            if !model.addons.isEmpty { Divider() }
+            Button("Все дополнения") { model.openAddons(); openWindow(id: "main") }
+        }
         Divider()
         Button("Открыть окно") { openWindow(id: "main"); NSApplication.shared.activate(ignoringOtherApps: true) }
         Button(model.running ? "Остановить AgentProxy…" : "Запустить AgentProxy") {

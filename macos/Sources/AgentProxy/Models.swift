@@ -46,6 +46,7 @@ struct UsageRow: Codable, Identifiable, Sendable {
 struct Snapshot: Codable, Sendable {
     var bypass: ProxyBypass?
     var protocolVersion: Int?
+    var addonVersion: Int?
     var coreVersion: String?
     var running: Bool
     var config: Configuration
@@ -61,7 +62,7 @@ struct CLIError: LocalizedError {
 struct CLIBridge: Sendable {
     let executable: URL
     let dataDirectory: URL
-    /// nil: 15 с, для `secret` и `profile-save` 60 с: они пишут в защищённое хранилище, и пользователь может отвечать на диалог Keychain.
+    /// nil: 15 с, для скачивания дополнений чуть больше предела ядра в 5 минут, для `secret`, `profile-save` и остальных команд `addon` 60 с: они пишут в защищённое хранилище, и пользователь может отвечать на диалог Keychain.
     var timeout: TimeInterval? = nil
     static var defaultDataDirectory: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/AgentProxy-Dev")
@@ -76,7 +77,9 @@ struct CLIBridge: Sendable {
         return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
     }
     func limit(for arguments: [String]) -> TimeInterval {
-        timeout ?? (["secret", "profile-save"].contains(arguments.first) ? 60 : 15)
+        if let timeout { return timeout }
+        if arguments.first == "addon", ["install", "update"].contains(arguments.dropFirst().first) { return 330 }
+        return ["secret", "profile-save", "addon"].contains(arguments.first) ? 60 : 15
     }
     private func run(_ arguments: [String], input: Data?) throws -> Data {
         let cancelled = CLIError(message: "Операция отменена")
@@ -146,6 +149,8 @@ struct CLIBridge: Sendable {
         let options = dataDirectory.path == Self.defaultDataDirectory.path ? "" : " --data-dir " + Self.shellQuote(dataDirectory.path)
         return Self.shellQuote(executable.path) + options + " " + Self.shellQuote(agent)
     }
+    /// The project of an add-on is the directory the command is started in.
+    func terminalCommand(agent: String, project: String) -> String { "cd " + Self.shellQuote(project) + " && " + terminalCommand(agent: agent) }
     func terminalScript(agent: String) -> String {
         "#!/bin/zsh\n" + Self.shellQuote(executable.path) + " --data-dir " + Self.shellQuote(dataDirectory.path) + " run " + Self.shellQuote(agent) + " --\nagentproxy_exit=$?\nprintf '\\n\(AppIdentity.name): код завершения %s\\n' \"$agentproxy_exit\"\nexit \"$agentproxy_exit\"\n"
     }
