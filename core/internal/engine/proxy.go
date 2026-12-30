@@ -181,7 +181,11 @@ func (b *Broker) dialWith(ctx context.Context, target string, dial func(context.
 	if b.endpoint.Scheme == "socks5" {
 		e = socksConnect(c, target, b.credentials)
 	} else {
-		e = httpConnect(c, target, b.credentials)
+		var tunnel net.Conn
+		tunnel, e = httpConnect(c, target, b.credentials)
+		if e == nil {
+			c = tunnel
+		}
 	}
 	if e != nil {
 		c.Close()
@@ -203,29 +207,45 @@ type trackedConn struct {
 }
 
 func (c *trackedConn) Close() error { c.close(); return nil }
-func httpConnect(c net.Conn, target string, cred Credentials) error {
+
+// A server-first protocol (such as SSH) can send data in the same read as
+// the last CONNECT header. Continue reading through that buffer.
+type tunnelConn struct {
+	net.Conn
+	reader *bufio.Reader
+}
+
+func (c *tunnelConn) Read(p []byte) (int, error) { return c.reader.Read(p) }
+func (c *tunnelConn) CloseWrite() error {
+	if half, ok := c.Conn.(interface{ CloseWrite() error }); ok {
+		return half.CloseWrite()
+	}
+	return c.Close()
+}
+
+func httpConnect(c net.Conn, target string, cred Credentials) (net.Conn, error) {
 	if strings.ContainsAny(target, "\r\n") {
-		return errors.New("invalid target")
+		return nil, errors.New("invalid target")
 	}
 	req := &http.Request{Method: "CONNECT", URL: &url.URL{Opaque: target}, Host: target, Header: make(http.Header)}
 	if cred.Username != "" || cred.Password != "" {
 		req.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(cred.Username+":"+cred.Password)))
 	}
 	if e := req.Write(c); e != nil {
-		return e
+		return nil, e
 	}
 	br := bufio.NewReader(c)
 	resp, e := http.ReadResponse(br, req)
 	if e != nil {
-		return e
+		return nil, e
 	}
 	if resp.StatusCode != 200 {
-		return errors.New("CONNECT rejected")
+		return nil, errors.New("CONNECT rejected")
 	}
 	if br.Buffered() != 0 {
-		return errors.New("unexpected upstream data")
+		return &tunnelConn{Conn: c, reader: br}, nil
 	}
-	return nil
+	return c, nil
 }
 func socksConnect(c net.Conn, target string, cred Credentials) error {
 	methods := []byte{5, 1, 0}

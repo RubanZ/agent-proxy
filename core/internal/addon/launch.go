@@ -577,7 +577,7 @@ func codexServer(a Active, s Server, o Options) string {
 		return "{url=" + toml(s.URL) + ",http_headers={" + strings.Join(headers, ",") + "}}"
 	}
 	// Codex passes only listed variables to MCP servers. These are names, not values.
-	vars := []string{URLVariable, TokenVariable, "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "AGENTPROXY_DEV_MANAGED"}
+	vars := []string{URLVariable, TokenVariable, "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "AGENTPROXY_DEV_MANAGED", "GIT_SSH"}
 	add := func(name string) {
 		if envName.MatchString(name) && !slices.Contains(vars, name) {
 			vars = append(vars, name)

@@ -152,7 +152,7 @@ func TestBypassLoopbackHTTPAndCONNECT(t *testing.T) {
 	}
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(3 * time.Second))
-	if err = httpConnect(c, server.Listener.Addr().String(), Credentials{Username: "agentproxy", Password: b.token}); err != nil {
+	if c, err = httpConnect(c, server.Listener.Addr().String(), Credentials{Username: "agentproxy", Password: b.token}); err != nil {
 		t.Fatal(err)
 	}
 	fmt.Fprint(c, "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
