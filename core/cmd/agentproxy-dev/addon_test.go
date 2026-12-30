@@ -320,7 +320,7 @@ func addonLifecycle(t *testing.T, mode string) {
 	b.must("confirm", "demo", b.must("update", "demo")["digest"].(string))
 	t.Setenv("FAKE_WAIT", late)
 	r := b.launch("codex")
-	t.Setenv("FAKE_WAIT", "")
+	os.Unsetenv("FAKE_WAIT") // launches below compare the environment
 	if raw, _ := os.ReadFile(late); !strings.Contains(string(raw), "SessionStart") || !strings.Contains(string(raw), demoKey) || strings.Contains(r.Hooks["SessionStart"], "exit status") {
 		t.Errorf("background Codex hook: %q, event answer %q", raw, r.Hooks["SessionStart"])
 	}
