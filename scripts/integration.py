@@ -92,6 +92,21 @@ try:
     servers.append(origin)
     threading.Thread(target=origin.serve_forever, daemon=True).start()
     url = f"http://localhost:{origin.server_port}/"
+    local = f"http://127.0.0.1:{origin.server_port}/"
+    defaults = json.loads(command("bypass").stdout)
+    assert defaults == {"localhost": True, "privateNetworks": True, "rules": []}
+    def local_request(bypass):
+        return command("run", "claude", "--", "--silent", "--fail", "--max-time", "3", "--noproxy", bypass, local).stdout
+    assert local_request("*") == "DIRECT" and local_request("") == "DIRECT"
+    disabled = {"localhost": False, "privateNetworks": False, "rules": []}
+    command("bypass", "set", value=disabled)
+    assert local_request("") == "claude"
+    command("bypass", "set", value={**disabled, "rules": ["127.0.0.1-127.0.0.5"]})
+    assert local_request("") == "DIRECT"
+    assert Origin.hits == 3
+    # From here on, test the restrictive policy and retain the original no-fallback assertions.
+    command("bypass", "set", value=disabled)
+    Origin.hits = 0
     if sys.platform=="darwin":
         command("run", "codex", "--", "--silent", "--max-time", "2", "--noproxy", "*", url, ok=False)
         config["agents"][0]["executable"] = "/bin/sh"
@@ -121,6 +136,7 @@ try:
     time.sleep(0.15)
     command("start")
     core_started = True
+    assert json.loads(command("bypass").stdout) == disabled
     assert json.loads(command("config").stdout) == config, "settings not persisted"
     print(json.dumps({"result": "passed", "simultaneousRoutes": 3, "routingMode": "guarded" if sys.platform=="darwin" else "api", "descendantIsolationTested": sys.platform=="darwin", "proxyFailure": "fail-closed", "childDirectHits": Origin.hits, "strict": "blocked", "ipcMode": oct(socket_mode) if socket_mode is not None else "named-pipe DACL", "stateMode": oct(state_mode) if os.name!="nt" else "private DACL", "settingsRestart": "persisted", "providerRequests": 0}, ensure_ascii=False))
 finally:

@@ -165,6 +165,12 @@ final class AppModel: ObservableObject {
         _ = try await bridge.call(["config", "set"], input: JSONEncoder().encode(config))
         try await fetch()
     }
+    func saveBypass(_ bypass: ProxyBypass) async throws {
+        let data = try await bridge.call(["bypass", "set"], input: JSONEncoder().encode(bypass))
+        snapshot?.bypass = try JSONDecoder().decode(ProxyBypass.self, from: data)
+        diagnostics = nil
+        notice = "Исключения сохранены. Новые правила применятся при следующем запуске агента."
+    }
     func saveAgent(_ agent: AgentConfig) async {
         await action {
             var config = self.config
@@ -249,9 +255,11 @@ final class AppModel: ObservableObject {
     }
     func diagnose() async {
         await action {
-            let data = try await self.bridge.call(["diagnose-guard"])
+            let local = self.snapshot?.bypass?.localhost == true
+            let data = try await self.bridge.call(local ? ["diagnose-guard", "--localhost"] : ["diagnose-guard"])
             guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Bool] else { throw CLIError(message: "Не удалось прочитать диагностику") }
-            self.diagnostics = "Брокер: разрешён\nПрямой IPv4: запрещён\nIPv6: \(result["ipv6Tested"] == true ? "запрещён" : "недоступен в среде теста")\nUDP: запрещён\nДочерний процесс: прямой выход запрещён"
+            let access = result["directConnected"] == true ? "разрешён" : "запрещён"
+            self.diagnostics = "Порт AgentProxy доступен\nЛокальный TCP по IPv4 \(access)\nЛокальный TCP по IPv6 \(result["ipv6Tested"] == true ? access : "не проверен")\nUDP заблокирован\nДочерний процесс наследует правила"
         }
     }
     func launch(_ agent: AgentConfig) async {

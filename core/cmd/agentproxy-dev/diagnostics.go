@@ -33,11 +33,19 @@ func acceptAndClose(l net.Listener) {
 		c.Close()
 	}
 }
-func diagnoseGuard() (GuardResult, error) {
-	var r GuardResult
-	if e := platform.GuardAvailable(); e != nil {
-		return r, e
+func diagnoseGuard(localhost bool) (GuardResult, error) {
+	if err := platform.GuardAvailable(); err != nil {
+		return GuardResult{}, err
 	}
+	// Always test the restrictive base policy as a negative control.
+	result, err := probeGuard(false)
+	if err != nil || !localhost {
+		return result, err
+	}
+	return probeGuard(true)
+}
+func probeGuard(localhost bool) (GuardResult, error) {
+	var r GuardResult
 	allowed, e := net.Listen("tcp4", "127.0.0.1:0")
 	if e != nil {
 		return r, e
@@ -64,7 +72,7 @@ func diagnoseGuard() (GuardResult, error) {
 	defer udp.Close()
 	self, _ := os.Executable()
 	port := allowed.Addr().(*net.TCPAddr).Port
-	c, e := platform.GuardCommand(platform.GuardProfile(port), self, []string{"_guard-probe", allowed.Addr().String(), denied.Addr().String(), v6addr, udp.LocalAddr().String()})
+	c, e := platform.GuardCommand(platform.LaunchGuardProfile(port, localhost), self, []string{"_guard-probe", allowed.Addr().String(), denied.Addr().String(), v6addr, udp.LocalAddr().String()})
 	if e != nil {
 		return r, e
 	}
@@ -75,7 +83,7 @@ func diagnoseGuard() (GuardResult, error) {
 	if json.Unmarshal(raw, &r) != nil {
 		return r, errors.New("неверный результат Sandbox")
 	}
-	if !r.Allowed || r.Direct || r.IPv6 || r.UDP || r.Child {
+	if !r.Allowed || r.Direct != localhost || r.IPv6 != (localhost && r.IPv6Tested) || r.UDP || r.Child != localhost {
 		return r, errors.New("Sandbox не подтвердил правила; управляемый запуск запрещён")
 	}
 	return r, nil

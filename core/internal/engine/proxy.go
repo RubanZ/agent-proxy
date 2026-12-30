@@ -29,6 +29,7 @@ type Credentials struct {
 }
 type SecretReader func(string) (Credentials, error)
 type Broker struct {
+	bypass      bypassPolicy
 	listener    net.Listener
 	server      *http.Server
 	transport   *http.Transport
@@ -54,12 +55,24 @@ func NewBroker(endpoint string, credentials Credentials) (*Broker, error) {
 	return NewBrokerWithEngineFile(endpoint, credentials, "")
 }
 func NewBrokerWithEngineFile(endpoint string, credentials Credentials, engineFile string) (*Broker, error) {
+	return NewBrokerForLaunch(endpoint, credentials, engineFile, Bypass{})
+}
+
+func NewBrokerForLaunch(endpoint string, credentials Credentials, engineFile string, bypass Bypass) (*Broker, error) {
+	policy, err := bypass.compile()
+	if err != nil {
+		return nil, err
+	}
+	return newBroker(endpoint, credentials, engineFile, policy)
+}
+
+func newBroker(endpoint string, credentials Credentials, engineFile string, policy bypassPolicy) (*Broker, error) {
 	if isConnectionLink(endpoint) {
 		upstream, auth, closeEngine, err := startConnectionEngineFile(endpoint, credentials, engineFile)
 		if err != nil {
 			return nil, err
 		}
-		b, err := NewBroker(upstream, auth)
+		b, err := newBroker(upstream, auth, "", policy)
 		if err != nil {
 			closeEngine()
 			return nil, err
@@ -78,8 +91,8 @@ func NewBrokerWithEngineFile(endpoint string, credentials Credentials, engineFil
 	if e != nil {
 		return nil, e
 	}
-	b := &Broker{listener: l, endpoint: u, credentials: credentials, token: randomID(), connections: map[net.Conn]bool{}}
-	// Every destination, including HTTP, is tunneled via the selected upstream. No direct Dial fallback.
+	b := &Broker{bypass: policy, listener: l, endpoint: u, credentials: credentials, token: randomID(), connections: map[net.Conn]bool{}}
+	// HTTP and CONNECT share the same route decision. Neither path retries on the other route.
 	b.transport = &http.Transport{DialContext: b.dial, TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, MaxIdleConns: 16, IdleConnTimeout: 30 * time.Second, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 30 * time.Second, DisableKeepAlives: true}
 	b.server = &http.Server{Handler: b, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32768}
 	go b.server.Serve(l)
@@ -122,10 +135,21 @@ func (b *Broker) Close() {
 	}
 }
 func (b *Broker) dial(ctx context.Context, network, target string) (net.Conn, error) {
+	d := net.Dialer{Timeout: 8 * time.Second}
+	return b.dialWith(ctx, target, d.DialContext)
+}
+
+func (b *Broker) dialWith(ctx context.Context, target string, dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	d := net.Dialer{Timeout: 8 * time.Second}
-	c, e := d.DialContext(ctx, "tcp", b.endpoint.Host)
+	if address, ok := b.bypass.direct(target); ok {
+		c, e := dial(ctx, "tcp", address)
+		if e != nil {
+			return nil, errors.New("адрес из списка исключений недоступен")
+		}
+		return b.tracked(c)
+	}
+	c, e := dial(ctx, "tcp", b.endpoint.Host)
 	if e != nil {
 		return nil, errors.New("выбранный прокси недоступен")
 	}
@@ -148,6 +172,9 @@ func (b *Broker) dial(ctx context.Context, network, target string) (net.Conn, er
 		return nil, errors.New("прокси отклонил туннель")
 	}
 	c.SetDeadline(time.Time{})
+	return b.tracked(c)
+}
+func (b *Broker) tracked(c net.Conn) (net.Conn, error) {
 	if !b.track(c) {
 		return nil, errors.New("маршрут остановлен")
 	}
@@ -278,7 +305,9 @@ func stripHop(h http.Header) {
 	}
 }
 func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/v1/metrics" && r.Method == "POST" && !r.URL.IsAbs() {
+	// Some OTLP clients ignore a port-qualified NO_PROXY. Never forward our
+	// own metrics (or the bearer token) to a profile when localhost is off.
+	if r.URL.Path == "/v1/metrics" && r.Method == "POST" && (!r.URL.IsAbs() || b.listener != nil && r.URL.Host == b.listener.Addr().String()) {
 		b.mu.Lock()
 		handler := b.onMetrics
 		b.mu.Unlock()
@@ -315,7 +344,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		upstream, e := b.dial(r.Context(), "tcp", r.Host)
 		if e != nil {
 			b.failure()
-			http.Error(w, "selected proxy unavailable; direct routing disabled", 502)
+			http.Error(w, "selected route unavailable", 502)
 			return
 		}
 		client, rw, e := w.(http.Hijacker).Hijack()
@@ -348,7 +377,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	resp, e := b.transport.RoundTrip(out)
 	if e != nil {
 		b.failure()
-		http.Error(w, "selected proxy unavailable; direct routing disabled", 502)
+		http.Error(w, "selected route unavailable", 502)
 		return
 	}
 	defer resp.Body.Close()

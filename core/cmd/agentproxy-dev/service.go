@@ -22,6 +22,7 @@ import (
 )
 
 type Lease struct {
+	Localhost      bool   `json:"localhost,omitempty"`
 	ID             string `json:"id"`
 	Agent          string `json:"agent"`
 	Profile        string `json:"profile"`
@@ -126,7 +127,7 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		s.mu.Unlock()
 		config, revision := s.store.ConfigSnapshot()
-		writeJSON(w, map[string]any{"protocolVersion": 2, "engineUpdateVersion": 1, "profileSaveVersion": profileSaveVersion, "configRevision": revision, "coreVersion": version, "running": true, "config": config, "sessions": leases, "usage": s.store.Usage(), "strictAvailable": false, "protection": platform.ProtectionDescription()})
+		writeJSON(w, map[string]any{"protocolVersion": 2, "engineUpdateVersion": 1, "profileSaveVersion": profileSaveVersion, "configRevision": revision, "coreVersion": version, "running": true, "config": config, "bypass": s.store.Bypass(), "sessions": leases, "usage": s.store.Usage(), "strictAvailable": false, "protection": platform.ProtectionDescription()})
 	case r.Method == "POST" && r.URL.Path == "/profile-save":
 		s.saveProfile(w, r)
 	case r.Method == "POST" && r.URL.Path == "/secret":
@@ -159,6 +160,10 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status)
 	case r.Method == "GET" && strings.HasPrefix(r.URL.Path, "/profile-save-result/"):
 		s.profileResult(w, r, strings.TrimPrefix(r.URL.Path, "/profile-save-result/"))
+	case r.Method == "GET" && r.URL.Path == "/bypass":
+		writeJSON(w, s.store.Bypass())
+	case r.Method == "POST" && r.URL.Path == "/bypass":
+		s.saveBypass(w, r)
 	case r.Method == "POST" && r.URL.Path == "/config":
 		var c engine.Config
 		if e := readJSON(r, &c); e != nil {
@@ -195,7 +200,8 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		b, e := engine.NewBrokerWithEngineFile(p.Endpoint, cred, engineFile)
+		bypass := s.store.Bypass()
+		b, e := engine.NewBrokerForLaunch(p.Endpoint, cred, engineFile, bypass)
 		if e != nil {
 			if errors.Is(e, engine.ErrConnectionEngine) {
 				fail(w, engine.ErrConnectionEngine)
@@ -209,7 +215,7 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		sum := sha256.Sum256([]byte(b.TelemetryToken()))
 		id := fmt.Sprintf("%x", sum)
-		l := &Lease{ID: id, Agent: a.ID, Profile: p.Name, Mode: a.Mode, Started: time.Now().UTC().Format(time.RFC3339), URL: b.URL(), Port: b.Port(), TelemetryToken: b.TelemetryToken(), broker: b, heartbeat: time.Now()}
+		l := &Lease{Localhost: bypass.Localhost, ID: id, Agent: a.ID, Profile: p.Name, Mode: a.Mode, Started: time.Now().UTC().Format(time.RFC3339), URL: b.URL(), Port: b.Port(), TelemetryToken: b.TelemetryToken(), broker: b, heartbeat: time.Now()}
 		s.mu.Lock()
 		if len(s.leases) >= 32 {
 			s.mu.Unlock()

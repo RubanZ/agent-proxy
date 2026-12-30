@@ -13,6 +13,11 @@ public sealed class CoreBridge
         using var p = new Process { StartInfo = info }; p.Start(); if (input != null) await p.StandardInput.WriteAsync(input); p.StandardInput.Close(); var output = p.StandardOutput.ReadToEndAsync(); var errors = p.StandardError.ReadToEndAsync(); using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(args.FirstOrDefault() is "profile-save" or "secret" ? 60 : 15));
         try { await p.WaitForExitAsync(timeout.Token); } catch { p.Kill(true); if(args.FirstOrDefault()=="profile-save"||args.FirstOrDefault()=="secret"&&args.ElementAtOrDefault(1) is "set" or "delete")throw new ProfileSavePendingException();throw new InvalidOperationException("AgentProxy не ответил вовремя"); }
         string text = await output, error = await errors;
+        if (p.ExitCode != 0 && args.FirstOrDefault() == "bypass")
+        {
+            int index = error.IndexOf("Исключения:", StringComparison.Ordinal);
+            throw new InvalidOperationException(index >= 0 ? error[index..].Trim() : "Не удалось сохранить исключения. Проверьте связь с AgentProxy.");
+        }
         if(p.ExitCode!=0&&error.Contains("обновления ядра требуют"))throw new InvalidOperationException("Обновления ядра требуют новой службы AgentProxy. Завершите свои сессии и перезапустите AgentProxy вручную.");
         if(p.ExitCode!=0&&error.Contains("sing-box"))throw new InvalidOperationException("Ядро sing-box не прошло проверку или не добавлено. Проверьте обновления в разделе Прокси и установите проверенный выпуск. Прямой выход запрещён.");
         if(p.ExitCode!=0&&error.Contains("PROFILE_RESULT_UNKNOWN"))throw new ProfileSavePendingException();

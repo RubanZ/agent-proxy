@@ -95,7 +95,26 @@ public sealed class MainWindow : Window
         }
     }
     async Task BeginEngineCheck(){try{await UpdateEngine();}catch{message.Text="Не удалось проверить выпуски. Повторите проверку.";}}
+    async Task EditBypass()
+    {
+        if (snapshot["bypass"] is not JsonObject current) return;
+        var result = await new ProxyBypassEditor(current, core).ShowDialog<JsonObject?>(this);
+        if (result == null) return;
+        snapshot["bypass"] = result;
+        Render();
+        message.Text = "Исключения сохранены. Новые правила применятся при следующем запуске агента.";
+    }
     void Proxies() {
+        var exclusions = Button("Настроить исключения", EditBypass);
+        exclusions.IsEnabled = Running && snapshot["bypass"] is JsonObject;
+        var summary = snapshot["bypass"] is JsonObject bypass ? ProxyBypassEditor.Summary(bypass)
+            : "Для настройки исключений перезапустите AgentProxy после завершения сессий.";
+        ToolTip.SetTip(exclusions, summary);
+        var profileActions = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 12,
+            Children = { Button("Добавить профиль", () => EditProfile(null)), exclusions }
+        };
         if(!engineUpdatesRequested && Running) {engineUpdatesRequested=true;_ = BeginEngineCheck();}
         var panel=KernelPresentation.From(connectionEngine);
         var engineBox=Stack(Text("Ядро sing-box",22),Text(panel.Status));
@@ -108,7 +127,7 @@ public sealed class MainWindow : Window
         secondary.Children.Add(ReleaseLink());
         var local=Button("Установить из файла…",ChooseEngine);local.IsEnabled=!EngineUpdating;secondary.Children.Add(local);
         engineBox.Children.Add(new Expander{Header="Дополнительно",Content=secondary});
-        engineBox.Children.Add(Text("Проверка выпусков выполняется автоматически. Загрузка и установка — только по нажатию. Архив и файл проверяются до переключения; текущие сессии продолжают работать."));page.Children.Add(Card(engineBox)); page.Children.Add(Button("Добавить профиль", () => EditProfile(null))); if (Config["profiles"]!.AsArray().Count == 0) page.Children.Add(Text("Профилей пока нет. Вставьте полную ссылку или заполните поля вручную.")); foreach (var n in Config["profiles"]!.AsArray()) { var p = (JsonObject)n!.DeepClone(); page.Children.Add(Card(Stack(Text(p["name"]!.ToString(), 22), Text(AddressLabel(p["endpoint"]!.ToString())), Button("Изменить", () => EditProfile(p)), Button("Удалить", async () => { var d = new Window { Title = "Удалить профиль?", Width = 380, Height = 180 }; var yes = new Button { Content = "Удалить" }; yes.Click += (_, _) => d.Close(true); var no = new Button { Content = "Отмена" }; no.Click += (_, _) => d.Close(false); d.Content = Stack(Text("Назначения агентам будут очищены. Текущие сессии сохранят маршрут."), yes, no); if (!await d.ShowDialog<bool>(this)) return; var c = (JsonObject)Config.DeepClone(); var ps = c["profiles"]!.AsArray(); ps.Remove(ps.First(x => x!["id"]!.ToString() == p["id"]!.ToString())); foreach (var a in c["agents"]!.AsArray()) if (a!["profileID"]!.ToString() == p["id"]!.ToString()) a["profileID"] = ""; await core.Call(["secret", "delete", p["id"]!.ToString()]); await Save(c); })))); } }
+        engineBox.Children.Add(Text("Проверка выпусков выполняется автоматически. Загрузка и установка — только по нажатию. Архив и файл проверяются до переключения; текущие сессии продолжают работать."));page.Children.Add(Card(engineBox)); page.Children.Add(profileActions); if (Config["profiles"]!.AsArray().Count == 0) page.Children.Add(Text("Профилей пока нет. Вставьте полную ссылку или заполните поля вручную.")); foreach (var n in Config["profiles"]!.AsArray()) { var p = (JsonObject)n!.DeepClone(); page.Children.Add(Card(Stack(Text(p["name"]!.ToString(), 22), Text(AddressLabel(p["endpoint"]!.ToString())), Button("Изменить", () => EditProfile(p)), Button("Удалить", async () => { var d = new Window { Title = "Удалить профиль?", Width = 380, Height = 180 }; var yes = new Button { Content = "Удалить" }; yes.Click += (_, _) => d.Close(true); var no = new Button { Content = "Отмена" }; no.Click += (_, _) => d.Close(false); d.Content = Stack(Text("Назначения агентам будут очищены. Текущие сессии сохранят маршрут."), yes, no); if (!await d.ShowDialog<bool>(this)) return; var c = (JsonObject)Config.DeepClone(); var ps = c["profiles"]!.AsArray(); ps.Remove(ps.First(x => x!["id"]!.ToString() == p["id"]!.ToString())); foreach (var a in c["agents"]!.AsArray()) if (a!["profileID"]!.ToString() == p["id"]!.ToString()) a["profileID"] = ""; await core.Call(["secret", "delete", p["id"]!.ToString()]); await Save(c); })))); } }
     async Task EditProfile(JsonObject? profile)
     {
         // Capture config and revision together when the editor opens. An idle

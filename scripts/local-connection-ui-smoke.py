@@ -140,6 +140,8 @@ try:
  gui(True);report["sameServiceGUIRestart"]=True
  if args.avalonia: report["renderedSnapshotsVerified"]=True
  for agent in config["agents"]: agent["profileID"]=config["profiles"][0]["id"];agent["mode"]="api"
+ # The synthetic VLESS destination is loopback. Keep it on the assigned route for this test.
+ call(["bypass","set"],{"localhost":False,"privateNetworks":False,"rules":[]})
  call(["config","set"],config);route(True);require(engine_hits[0]>=1 and direct_hits[0]==0,"engine-byte-proof");report["savedGUIProfileVLESSBytes"]=True
  managed=next((data/"engines").rglob("sing-box"));managed.chmod(0o700);managed.write_bytes(b"tampered");managed.chmod(0o500)
  require(call(["engine","status"])["state"]=="invalid","tamper-status")
