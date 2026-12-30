@@ -94,7 +94,7 @@ private struct ProxyBypassEditor: View {
             VStack(alignment: .leading, spacing: 4) {
                 if let sockets = Binding($draft.unixSockets) {
                     Toggle("Локальные Unix-сокеты", isOn: sockets)
-                    Text("В Sandbox агент и его дочерние процессы смогут обращаться к Orca, SSH-агенту и Docker. Сокет управления AgentProxy останется закрытым.")
+                    Text("Агент и его дочерние процессы смогут создавать Unix-сокеты, принимать подключения и обращаться к Orca, SSH-агенту и Docker. Сокет управления AgentProxy останется закрытым.")
                         .font(.callout).foregroundStyle(.secondary)
                 } else {
                     Text("Для настройки Unix-сокетов перезапустите службу AgentProxy после завершения сессий.")

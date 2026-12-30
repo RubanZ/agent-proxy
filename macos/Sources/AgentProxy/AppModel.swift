@@ -260,7 +260,8 @@ final class AppModel: ObservableObject {
             guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Bool] else { throw CLIError(message: "Не удалось прочитать диагностику") }
             let access = result["directConnected"] == true ? "разрешён" : "запрещён"
             let sockets = result["unixConnected"].map { $0 ? "разрешены" : "запрещены" } ?? "не проверены"
-            self.diagnostics = "Порт AgentProxy доступен\nЛокальный TCP по IPv4 \(access)\nЛокальный TCP по IPv6 \(result["ipv6Tested"] == true ? access : "не проверен")\nUnix-сокеты \(sockets)\nUDP заблокирован\nДочерний процесс наследует правила"
+            let listeners = result["unixListening"].map { $0 ? "разрешено" : "запрещено" } ?? "не проверено"
+            self.diagnostics = "Порт AgentProxy доступен\nЛокальный TCP по IPv4 \(access)\nЛокальный TCP по IPv6 \(result["ipv6Tested"] == true ? access : "не проверен")\nПодключения к Unix-сокетам \(sockets)\nСоздание Unix-сокетов \(listeners)\nUDP заблокирован\nДочерний процесс наследует правила"
         }
     }
     func launch(_ agent: AgentConfig) async {
