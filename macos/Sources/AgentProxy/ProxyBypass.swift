@@ -79,7 +79,7 @@ private struct ProxyBypassEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             Text("Исключения прокси").font(.title2.bold())
-            Text("Для всех профилей. Изменения вступят в силу при следующем запуске агента.")
+            Text("Для всех профилей, включая Git по SSH в Sandbox. Изменения действуют со следующего запуска агента.")
                 .foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 4) {
                 Toggle("Этот компьютер (localhost)", isOn: $draft.localhost)

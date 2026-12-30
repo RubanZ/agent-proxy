@@ -48,6 +48,55 @@ class Origin(Quiet):
         self.end_headers()
         self.wfile.write(b"DIRECT")
 
+def check_guarded_ssh(config, disabled):
+    # The fixtures only exchange SSH identification lines. No keys or auth.
+    direct, via = [], []
+    class Target(socketserver.StreamRequestHandler):
+        def handle(self):
+            self.connection.settimeout(4)
+            self.wfile.write(b"SSH-2.0-LocalTest\r\n")
+            direct.append(self.rfile.readline(256))
+
+    class Gateway(Quiet):
+        def do_CONNECT(self):
+            self.connection.settimeout(4)
+            self.wfile.write(b"HTTP/1.1 200 OK\r\n\r\nSSH-2.0-ProxyTest\r\n")
+            via.append((self.path, "Proxy-Authorization" in self.headers, self.rfile.readline(256)))
+
+    target = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Target)
+    gateway = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Gateway)
+    for server in (target, gateway):
+        servers.append(server)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    fixture = json.loads(json.dumps(config))
+    agent = next(a for a in fixture["agents"] if a["id"] == "claude")
+    agent["executable"] = "/bin/sh"
+    profile = next(p for p in fixture["profiles"] if p["id"] == agent["profileID"])
+    profile["endpoint"] = f"http://127.0.0.1:{gateway.server_port}"
+    command("config", "set", value=fixture)
+    command("bypass", "set", value={**disabled, "rules": ["127.0.0.1"]})
+    cfg = TEMP_ROOT / "ssh-test"
+    cfg.write_text(f"Host local-test\n HostName 127.0.0.1\n Port {target.server_address[1]}\n"
+                   "Host *\n BatchMode yes\n ConnectTimeout 5\n IdentityAgent none\n IdentityFile none\n"
+                   " UserKnownHostsFile /dev/null\n GlobalKnownHostsFile /dev/null\n StrictHostKeyChecking yes\n")
+    # Both servers deliberately end before key exchange, so success requires
+    # observing the client banner on the intended route, not a zero exit code.
+    command("run", "claude", "--", "-c", 'exec ssh -F "$1" local-test', "check", str(cfg), ok=False)
+    assert len(direct) == 1 and direct[0].startswith(b"SSH-2.0-") and not via
+    git = """set -eu
+cd "$1"
+test "$GIT_SSH" = "$(command -v ssh)"
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_SSH_COMMAND="$GIT_SSH -F $1/ssh-test"
+exec /usr/bin/git ls-remote ssh://git@git.test.invalid:2222/example.git
+"""
+    command("run", "claude", "--", "-c", git, "check", str(TEMP_ROOT), ok=False)
+    assert len(direct) == 1 and len(via) == 1
+    assert via[0][:2] == ("git.test.invalid:2222", False) and via[0][2].startswith(b"SSH-2.0-")
+    command("config", "set", value=config)
+
+
 def proxy(marker):
     class Handler(Quiet):
         def do_CONNECT(self):
@@ -122,6 +171,7 @@ try:
                     assert result.stdout == "DIRECT"
                 via_socket(STATE / "core.sock", False)
         assert UnixOrigin.hits == 2 and Origin.hits == 2
+        check_guarded_ssh(config, disabled)
     command("bypass", "set", value=disabled)
     assert local_request("") == "claude"
     command("bypass", "set", value={**disabled, "rules": ["127.0.0.1-127.0.0.5"]})
@@ -161,7 +211,7 @@ try:
     core_started = True
     assert json.loads(command("bypass").stdout) == disabled
     assert json.loads(command("config").stdout) == config, "settings not persisted"
-    print(json.dumps({"result": "passed", "simultaneousRoutes": 3, "routingMode": "guarded" if sys.platform=="darwin" else "api", "descendantIsolationTested": sys.platform=="darwin", "proxyFailure": "fail-closed", "childDirectHits": Origin.hits, "strict": "blocked", "ipcMode": oct(socket_mode) if socket_mode is not None else "named-pipe DACL", "stateMode": oct(state_mode) if os.name!="nt" else "private DACL", "settingsRestart": "persisted", "providerRequests": 0}, ensure_ascii=False))
+    print(json.dumps({"result": "passed", "simultaneousRoutes": 3, "routingMode": "guarded" if sys.platform=="darwin" else "api", "descendantIsolationTested": sys.platform=="darwin", "sshRoutesTested": sys.platform=="darwin", "proxyFailure": "fail-closed", "childDirectHits": Origin.hits, "strict": "blocked", "ipcMode": oct(socket_mode) if socket_mode is not None else "named-pipe DACL", "stateMode": oct(state_mode) if os.name!="nt" else "private DACL", "settingsRestart": "persisted", "providerRequests": 0}, ensure_ascii=False))
 finally:
     try:
         if core_started:
