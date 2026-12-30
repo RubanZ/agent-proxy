@@ -33,12 +33,12 @@ internal sealed class ProxyBypassEditor : Window
     public ProxyBypassEditor(JsonObject current, CoreBridge core)
     {
         Title = "Исключения прокси";
-        Width = 560; Height = 590; MinWidth = 440; MinHeight = 380;
+        Width = 560; Height = 640; MinWidth = 440; MinHeight = 380;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         localhost.IsChecked = current["localhost"]!.GetValue<bool>();
         networks.IsChecked = current["privateNetworks"]!.GetValue<bool>();
         rules.Text = string.Join("\n", current["rules"]!.AsArray().Select(rule => rule!.ToString()));
-        Avalonia.Automation.AutomationProperties.SetName(rules, "IP-адреса и диапазоны");
+        Avalonia.Automation.AutomationProperties.SetName(rules, "Домены, IP-адреса и диапазоны");
         var reset = new Button { Content = "По умолчанию" };
         var cancel = new Button { Content = "Отмена", IsCancel = true };
         var save = new Button { Content = "Сохранить" };
@@ -56,9 +56,11 @@ internal sealed class ProxyBypassEditor : Window
                 Label("Эти адреса доступны напрямую для всех профилей. Изменения действуют со следующего запуска агента."),
                 localhost, Label("В режиме «Только API» некоторые программы обращаются к localhost напрямую при любом положении переключателя."),
                 networks, Label("10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7"),
-                new TextBlock { Text = "Свои IP-адреса и диапазоны", FontWeight = FontWeight.SemiBold },
-                Label("По одному правилу на строку. Подойдут 192.0.2.5, 192.0.2.0/24 или 192.0.2.10-192.0.2.20."),
-                rules, error, actions
+                new TextBlock { Text = "Домены, IP-адреса и диапазоны", FontWeight = FontWeight.SemiBold },
+                Label("По одному правилу на строку. Например, example.org, *.example.org, 192.0.2.5, 192.0.2.0/24 или 192.0.2.10-192.0.2.20."),
+                rules,
+                Label("Маска *.example.org охватывает поддомены любого уровня. Для самого example.org добавьте отдельную строку."),
+                error, actions
             }
         };
         Content = new ScrollViewer { Content = form };

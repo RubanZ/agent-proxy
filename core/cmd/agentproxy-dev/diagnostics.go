@@ -11,17 +11,22 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"time"
 )
 
 type GuardResult struct {
-	Allowed    bool `json:"brokerAllowed"`
-	Direct     bool `json:"directConnected"`
-	IPv6       bool `json:"ipv6Connected"`
-	UDP        bool `json:"udpSent"`
-	Child      bool `json:"childConnected"`
-	IPv6Tested bool `json:"ipv6Tested"`
+	Unix         bool `json:"unixConnected"`
+	ChildUnix    bool `json:"childUnixConnected"`
+	Control      bool `json:"controlConnected"`
+	ChildControl bool `json:"childControlConnected"`
+	Allowed      bool `json:"brokerAllowed"`
+	Direct       bool `json:"directConnected"`
+	IPv6         bool `json:"ipv6Connected"`
+	UDP          bool `json:"udpSent"`
+	Child        bool `json:"childConnected"`
+	IPv6Tested   bool `json:"ipv6Tested"`
 }
 
 func acceptAndClose(l net.Listener) {
@@ -33,18 +38,18 @@ func acceptAndClose(l net.Listener) {
 		c.Close()
 	}
 }
-func diagnoseGuard(localhost bool) (GuardResult, error) {
+func diagnoseGuard(localhost, unixSockets bool) (GuardResult, error) {
 	if err := platform.GuardAvailable(); err != nil {
 		return GuardResult{}, err
 	}
 	// Always test the restrictive base policy as a negative control.
-	result, err := probeGuard(false)
-	if err != nil || !localhost {
+	result, err := probeGuard(false, false)
+	if err != nil || (!localhost && !unixSockets) {
 		return result, err
 	}
-	return probeGuard(true)
+	return probeGuard(localhost, unixSockets)
 }
-func probeGuard(localhost bool) (GuardResult, error) {
+func probeGuard(localhost, unixSockets bool) (GuardResult, error) {
 	var r GuardResult
 	allowed, e := net.Listen("tcp4", "127.0.0.1:0")
 	if e != nil {
@@ -70,9 +75,27 @@ func probeGuard(localhost bool) (GuardResult, error) {
 		return r, e
 	}
 	defer udp.Close()
+	// Use a short private path to stay below macOS's sockaddr_un limit.
+	dir, e := os.MkdirTemp("/private/tmp", "ap-guard-")
+	if e != nil {
+		return r, e
+	}
+	defer os.Remove(dir)
+	ipc, e := net.Listen("unix", filepath.Join(dir, "probe.sock"))
+	if e != nil {
+		return r, e
+	}
+	defer ipc.Close()
+	go acceptAndClose(ipc)
+	control, e := net.Listen("unix", filepath.Join(dir, "core.sock"))
+	if e != nil {
+		return r, e
+	}
+	defer control.Close()
+	go acceptAndClose(control)
 	self, _ := os.Executable()
 	port := allowed.Addr().(*net.TCPAddr).Port
-	c, e := platform.GuardCommand(platform.LaunchGuardProfile(port, localhost), self, []string{"_guard-probe", allowed.Addr().String(), denied.Addr().String(), v6addr, udp.LocalAddr().String()})
+	c, e := platform.LaunchGuardCommand(port, localhost, unixSockets, dir, self, []string{"_guard-probe", allowed.Addr().String(), denied.Addr().String(), v6addr, udp.LocalAddr().String(), ipc.Addr().String(), control.Addr().String()})
 	if e != nil {
 		return r, e
 	}
@@ -83,33 +106,45 @@ func probeGuard(localhost bool) (GuardResult, error) {
 	if json.Unmarshal(raw, &r) != nil {
 		return r, errors.New("неверный результат Sandbox")
 	}
-	if !r.Allowed || r.Direct != localhost || r.IPv6 != (localhost && r.IPv6Tested) || r.UDP || r.Child != localhost {
+	if !r.Allowed || r.Direct != localhost || r.IPv6 != (localhost && r.IPv6Tested) || r.UDP || r.Child != localhost ||
+		r.Unix != unixSockets || r.ChildUnix != unixSockets || r.Control || r.ChildControl {
 		return r, errors.New("Sandbox не подтвердил правила; управляемый запуск запрещён")
 	}
 	return r, nil
 }
+func probeConnect(network, target string) bool {
+	c, e := net.DialTimeout(network, target, 500*time.Millisecond)
+	if e != nil {
+		return false
+	}
+	defer c.Close()
+	if network == "udp" {
+		_, e = c.Write([]byte("isolated-test"))
+		return e == nil
+	}
+	return true
+}
+func probeAccess(tcp, unix, control string) GuardResult {
+	return GuardResult{Direct: probeConnect("tcp", tcp), Unix: probeConnect("unix", unix), Control: probeConnect("unix", control)}
+}
 func guardProbe(args []string) error {
-	if len(args) != 4 {
+	if len(args) != 6 {
 		return errors.New("probe arguments")
 	}
-	try := func(network, target string) bool {
-		c, e := net.DialTimeout(network, target, 500*time.Millisecond)
-		if e != nil {
-			return false
-		}
-		defer c.Close()
-		if network == "udp" {
-			_, e = c.Write([]byte("isolated-test"))
-			return e == nil
-		}
-		return true
-	}
-	r := GuardResult{Allowed: try("tcp", args[0]), Direct: try("tcp", args[1]), IPv6Tested: args[2] != "unavailable", UDP: try("udp", args[3])}
+	r := probeAccess(args[1], args[4], args[5])
+	r.Allowed = probeConnect("tcp", args[0])
+	r.IPv6Tested = args[2] != "unavailable"
+	r.UDP = probeConnect("udp", args[3])
 	if r.IPv6Tested {
-		r.IPv6 = try("tcp", args[2])
+		r.IPv6 = probeConnect("tcp", args[2])
 	}
 	self, _ := os.Executable()
-	r.Child = exec.Command(self, "_direct-probe", args[1]).Run() == nil
+	raw, err := exec.Command(self, "_child-probe", args[1], args[4], args[5]).Output()
+	var child GuardResult
+	if err != nil || json.Unmarshal(raw, &child) != nil {
+		return errors.New("не удалось проверить дочерний процесс")
+	}
+	r.Child, r.ChildUnix, r.ChildControl = child.Direct, child.Unix, child.Control
 	return output(r)
 }
 func check(c engine.Config, agent string) error {

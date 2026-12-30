@@ -255,11 +255,12 @@ final class AppModel: ObservableObject {
     }
     func diagnose() async {
         await action {
-            let local = self.snapshot?.bypass?.localhost == true
-            let data = try await self.bridge.call(local ? ["diagnose-guard", "--localhost"] : ["diagnose-guard"])
+            let arguments = self.snapshot?.bypass?.diagnosticArguments ?? ["diagnose-guard"]
+            let data = try await self.bridge.call(arguments)
             guard let result = try JSONSerialization.jsonObject(with: data) as? [String: Bool] else { throw CLIError(message: "Не удалось прочитать диагностику") }
             let access = result["directConnected"] == true ? "разрешён" : "запрещён"
-            self.diagnostics = "Порт AgentProxy доступен\nЛокальный TCP по IPv4 \(access)\nЛокальный TCP по IPv6 \(result["ipv6Tested"] == true ? access : "не проверен")\nUDP заблокирован\nДочерний процесс наследует правила"
+            let sockets = result["unixConnected"].map { $0 ? "разрешены" : "запрещены" } ?? "не проверены"
+            self.diagnostics = "Порт AgentProxy доступен\nЛокальный TCP по IPv4 \(access)\nЛокальный TCP по IPv6 \(result["ipv6Tested"] == true ? access : "не проверен")\nUnix-сокеты \(sockets)\nUDP заблокирован\nДочерний процесс наследует правила"
         }
     }
     func launch(_ agent: AgentConfig) async {

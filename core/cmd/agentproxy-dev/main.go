@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -104,14 +103,14 @@ func mainCommand(args []string) error {
   discover-agents [--path-only]   установленные CLI, JSON путей из stdin (необязательно)
   config                    JSON настроек (без секретов)
   config set                прочитать JSON настроек из stdin
-  bypass | bypass set       исключения прокси, JSON {localhost,privateNetworks,rules}
+  bypass | bypass set       исключения прокси, JSON {localhost,privateNetworks,unixSockets,rules}
   profile-save              JSON {operationVersion:2,operationID?,expectedRevision,profile,credentials?} из stdin
   profile-save-result <id>   проверить результат и состояние без повторной записи
   secret set <profile-id>   JSON {username,password,endpoint} из stdin → защищённое хранилище ОС
   secret delete <profile-id>
   check <agent>             TCP/TLS доступность выбранного прокси, без API-запроса
   usage import <codex|claude|agy>   JSONL из stdin (только счётчики)
-  diagnose-guard [--localhost]   проверить Sandbox без исключений и дополнительно с доступом к localhost
+  diagnose-guard [--localhost] [--unix-sockets]   проверить Sandbox и выбранные исключения
 Глобально: --data-dir /absolute/path или AGENTPROXY_DEV_HOME.
 Режимы: guarded (Sandbox только macOS, иначе запрет), api (proxy env без изоляции потомков), strict (заблокирован до подтверждённой системной защиты).
 `, displayName, command)
@@ -314,23 +313,29 @@ func mainCommand(args []string) error {
 		}
 		return importUsage(dir, args[2], os.Stdin)
 	case "diagnose-guard":
-		result, e := diagnoseGuard(len(args) == 2 && args[1] == "--localhost")
+		var local, sockets bool
+		for _, flag := range args[1:] {
+			switch flag {
+			case "--localhost":
+				local = true
+			case "--unix-sockets":
+				sockets = true
+			default:
+				return errors.New("используйте diagnose-guard [--localhost] [--unix-sockets]")
+			}
+		}
+		result, e := diagnoseGuard(local, sockets)
 		if e != nil {
 			return e
 		}
 		return output(result)
 	case "_guard-probe":
 		return guardProbe(args[1:])
-	case "_direct-probe":
-		if len(args) != 2 {
+	case "_child-probe":
+		if len(args) != 4 {
 			return errors.New("probe")
 		}
-		c, e := net.DialTimeout("tcp", args[1], 500*time.Millisecond)
-		if e == nil {
-			c.Close()
-			return nil
-		}
-		return errors.New("denied")
+		return output(probeAccess(args[1], args[2], args[3]))
 	default:
 		return errors.New("неизвестная команда; используйте help")
 	}
@@ -399,7 +404,7 @@ func run(dir, agent string, args []string) error {
 		return platform.StrictAvailable()
 	}
 	if a.Mode == "guarded" {
-		if _, e := diagnoseGuard(v.Bypass.Localhost); e != nil {
+		if _, e := diagnoseGuard(v.Bypass.Localhost, v.Bypass.UnixSockets); e != nil {
 			return e
 		}
 	}
@@ -416,7 +421,7 @@ func run(dir, agent string, args []string) error {
 	}
 	id, _ := json.Marshal(map[string]string{"id": l.ID})
 	defer request(dir, "DELETE", "/lease", bytes.NewReader(id), nil)
-	if l.Mode != a.Mode || l.Localhost != v.Bypass.Localhost {
+	if l.Mode != a.Mode || l.Localhost != v.Bypass.Localhost || l.UnixSockets != v.Bypass.UnixSockets {
 		return errors.New("правила запуска изменились, повторите запуск")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -437,7 +442,7 @@ func run(dir, agent string, args []string) error {
 	}()
 	c := exec.Command(path, args...)
 	if a.Mode == "guarded" {
-		c, e = platform.GuardCommand(platform.LaunchGuardProfile(l.Port, l.Localhost), path, args)
+		c, e = platform.LaunchGuardCommand(l.Port, l.Localhost, l.UnixSockets, dir, path, args)
 		if e != nil {
 			return e
 		}

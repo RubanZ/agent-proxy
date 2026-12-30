@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -109,5 +111,85 @@ func TestBypassNoFallback(t *testing.T) {
 		if err == nil || attempts != 1 {
 			t.Errorf("%s attempts %d", target, attempts)
 		}
+	}
+}
+
+func TestBypassDomains(t *testing.T) {
+	b := Bypass{Rules: []string{" *.Example.Org. ", "host-name.example", "example.net", "*.example.org", "10.0.0.0/8", "xn--e1afmkfd.xn--p1ai"}}
+	p, err := b.compile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"*.example.org", "host-name.example", "example.net", "10.0.0.0/8", "xn--e1afmkfd.xn--p1ai"}
+	if !reflect.DeepEqual(p.settings.Rules, want) {
+		t.Fatalf("%v", p.settings.Rules)
+	}
+	for _, name := range []string{"API.example.org", "internal.api.EXAMPLE.org.", "host-name.example", "example.net", "xn--e1afmkfd.xn--p1ai", "10.0.0.1"} {
+		if addr, ok := p.direct(name + ":8443"); !ok || !strings.EqualFold(addr, name+":8443") {
+			t.Errorf("%s matched as %q", name, addr)
+		}
+	}
+	for _, name := range []string{"example.org", "badexample.org", "x.example.org.evil", "x.example.net", "a.host-name.example", "a..example.org", "*.example.org", "-x.example.org", "x.example.org..", "x.example.org@evil", "x/example.org", "[api.example.org]", "127.0.0.1"} {
+		if _, ok := p.direct(name + ":443"); ok {
+			t.Errorf("wrong direct route for %q", name)
+		}
+	}
+	for _, rule := range []string{"*", "*.*", "*.org", "api.*.example.org", "*example.org", "bad..example.org", ".example.org", "-api.example.org", "x-.example.org", "*.127.0.0.1", "127.0.0.999", "127.1", "https://example.org", "example.org:443", "user@example.org", "example.org/path", "example.org?x", strings.Repeat("a", 64) + ".example.org", strings.Repeat("a.", 127) + "org"} {
+		if _, err := (Bypass{Rules: []string{rule}}).compile(); err == nil {
+			t.Errorf("accepted %q", rule)
+		}
+	}
+}
+
+func TestBypassDomainDialFailureStaysOnChosenRoute(t *testing.T) {
+	upstream, _ := url.Parse("http://proxy.invalid:8080")
+	p, err := (Bypass{Localhost: true, PrivateNetworks: true, Rules: []string{"*.example.org", "internal.example"}}).compile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := Broker{endpoint: upstream, bypass: p}
+	for target, want := range map[string]string{"a.b.example.org:443": "a.b.example.org:443", "internal.example:80": "internal.example:80", "example.org:443": upstream.Host, "unrelated.example:80": upstream.Host} {
+		calls := 0
+		_, err := b.dialWith(context.Background(), target, func(_ context.Context, network, addr string) (net.Conn, error) {
+			calls++
+			if network != "tcp" || addr != want {
+				t.Errorf("%s dialed %s", target, addr)
+			}
+			return nil, errors.New("offline")
+		})
+		if err == nil || calls != 1 {
+			t.Errorf("%s fallback, attempts %d", target, calls)
+		}
+	}
+}
+
+func TestBypassUpgradeAndUnixOptOut(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(`{"bypass":{"localhost":false,"privateNetworks":true,"rules":["192.0.2.1"]}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	open := func() *Store {
+		t.Helper()
+		s, err := OpenStore(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	s := open()
+	want := Bypass{PrivateNetworks: true, UnixSockets: runtime.GOOS == "darwin", Rules: []string{"192.0.2.1"}}
+	if !reflect.DeepEqual(s.Bypass(), want) {
+		t.Fatal(s.Bypass())
+	}
+	want.UnixSockets = false
+	want.Rules = append(want.Rules, "*.example.org")
+	if err := s.SetBypass(want); err != nil {
+		t.Fatal(err)
+	}
+	if got := open().Bypass(); !reflect.DeepEqual(got, want) {
+		t.Fatal(got)
 	}
 }

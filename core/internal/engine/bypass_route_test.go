@@ -45,7 +45,7 @@ func TestBypassActiveLaunch(t *testing.T) {
 						return
 					}
 					if addr == upstream.Host {
-						if r.Method != "CONNECT" || r.Host != "192.168.10.8:80" {
+						if r.Method != "CONNECT" || (r.Host != "192.168.10.8:80" && r.Host != "api.test.example:80") {
 							return
 						}
 						fmt.Fprint(server, "HTTP/1.1 200 Connection Established\r\n\r\n")
@@ -64,9 +64,9 @@ func TestBypassActiveLaunch(t *testing.T) {
 		}}
 		return b
 	}
-	check := func(b *Broker, want string) {
+	check := func(b *Broker, host, want string) {
 		t.Helper()
-		req := httptest.NewRequest("GET", "http://192.168.10.8/probe", nil)
+		req := httptest.NewRequest("GET", "http://"+host+"/probe", nil)
 		req.SetBasicAuth("agentproxy", b.token)
 		req.Header.Set("Proxy-Authorization", req.Header.Get("Authorization"))
 		req.Header.Del("Authorization")
@@ -81,13 +81,16 @@ func TestBypassActiveLaunch(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := launch()
-	if err := store.SetBypass(Bypass{Rules: []string{"192.168.10.7-192.168.10.9"}}); err != nil {
+	if err := store.SetBypass(Bypass{Rules: []string{"192.168.10.7-192.168.10.9", "*.test.example"}}); err != nil {
 		t.Fatal(err)
 	}
 	c := launch()
-	check(a, "192.168.10.8:80")
-	check(b, "proxy.invalid:8080")
-	check(c, "192.168.10.8:80")
+	check(a, "192.168.10.8", "192.168.10.8:80")
+	check(b, "192.168.10.8", "proxy.invalid:8080")
+	check(c, "192.168.10.8", "192.168.10.8:80")
+	check(a, "api.test.example", "proxy.invalid:8080")
+	check(b, "api.test.example", "proxy.invalid:8080")
+	check(c, "api.test.example", "api.test.example:80")
 }
 
 type metricsListener struct{ net.Listener }
