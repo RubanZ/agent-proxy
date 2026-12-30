@@ -95,6 +95,10 @@ struct AddonPreview: Codable, Equatable, Sendable {
     var files: [String]?
     var risk: String
     var isUpdate: Bool { previousCommit != nil }
+    func commandsChanged(from installed: Addon?) -> Bool {
+        guard let installed else { return !(added ?? []).isEmpty || !(removed ?? []).isEmpty }
+        return installed.components != components
+    }
     var becomes: [AddonComponent] { Self.pick(added, from: components) }
     func was(_ installed: Addon?) -> [AddonComponent] { Self.pick(removed, from: installed?.components ?? []) }
     /// A line without a structured match is still shown as the core wrote it.

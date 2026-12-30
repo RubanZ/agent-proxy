@@ -15,8 +15,7 @@ static class DesktopSmoke
     public static async Task Run(CoreBridge core, MainWindow window, StackPanel page)
     {
         if (Environment.GetEnvironmentVariable("AGENTPROXY_DEV_SMOKE") != "1") throw new InvalidOperationException();
-        TokenUsageSummaryTests.Run();
-        KernelPresentationTests.Run();
+        await NativeUiTests.Run();
         using var upstream = new TcpListener(IPAddress.Loopback, 0); upstream.Start(); using var stop = new CancellationTokenSource(); int proxyPort = ((IPEndPoint)upstream.LocalEndpoint).Port;
         var serving = Task.Run(async () => { while (!stop.IsCancellationRequested) { try { var socket = await upstream.AcceptTcpClientAsync(stop.Token); _ = Task.Run(async () => { using (socket) { var stream = socket.GetStream(); using var reader = new StreamReader(stream, Encoding.ASCII, false, 1024, true); string? line; do { line = await reader.ReadLineAsync(); } while (!string.IsNullOrEmpty(line)); await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 Connection Established\r\n\r\n")); do { line = await reader.ReadLineAsync(); } while (!string.IsNullOrEmpty(line)); await stream.WriteAsync(Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nvia-proxy")); } }); } catch (OperationCanceledException) { break; } } });
         string id = "smoke-" + Guid.NewGuid().ToString("N");secretId=id;

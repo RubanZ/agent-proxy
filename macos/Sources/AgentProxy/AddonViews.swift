@@ -138,6 +138,40 @@ private struct AddonSourceRows: View {
     }
 }
 
+/// Always show both complete command sets, including updates of files behind unchanged commands.
+struct AddonChangesSections: View {
+    let preview: AddonPreview
+    let installed: Addon?
+    var body: some View {
+        if !preview.commandsChanged(from: installed) {
+            Section("Команды") {
+                Text((preview.files ?? []).isEmpty
+                     ? "Изменений команд не обнаружено. Сверьте версии и состав ниже."
+                     : "Команды не изменились, но содержимое файлов изменилось. Сверьте состав и список файлов ниже.")
+            }
+        }
+        Section("Было") {
+            if let installed {
+                AddonSourceRows(url: installed.url, ref: installed.ref, path: installed.path, version: installed.spec.version, commit: installed.commit, license: installed.spec.license)
+                ForEach(installed.components, id: \.fact) { AddonComponentRow(item: $0) }
+            } else {
+                Text("Прежний коммит: \(preview.previousCommit ?? "неизвестен")")
+                Text("Состав установленной версии недоступен. Обновите список дополнений перед подтверждением.")
+            }
+        }
+        Section("Станет") {
+            AddonSourceRows(url: preview.url, ref: preview.ref, path: preview.path, version: preview.version, commit: preview.commit, license: preview.license)
+            ForEach(preview.components, id: \.fact) { AddonComponentRow(item: $0) }
+        }
+        Section("Изменённые файлы: \((preview.files ?? []).count)") {
+            if (preview.files ?? []).isEmpty { Text("Файлы не изменились.").foregroundStyle(.secondary) }
+            ForEach(preview.files ?? [], id: \.self) { line in
+                Text(line).font(.callout.monospaced()).textSelection(.enabled)
+            }
+        }
+    }
+}
+
 /// Add and update share the way from the source to an explicit confirmation.
 struct AddonSourceSheet: View {
     @EnvironmentObject var model: AppModel
@@ -219,37 +253,8 @@ struct AddonSourceSheet: View {
             }
         }
     }
-    @ViewBuilder private func changes(_ preview: AddonPreview) -> some View {
-        let was = preview.was(installed), becomes = preview.becomes
-        if was.isEmpty && becomes.isEmpty {
-            Section("Команды") { Text("Хуки, серверы MCP и навыки те же. Скрипт за прежней командой мог измениться, поэтому просмотрите файлы.") }
-        } else {
-            Section("Было") {
-                version(installed?.spec.version, preview.previousCommit ?? "")
-                if was.isEmpty { Text("Ничего не удалено и не заменено.").foregroundStyle(.secondary) }
-                ForEach(was, id: \.fact) { AddonComponentRow(item: $0) }
-            }
-            Section("Станет") {
-                version(preview.version, preview.commit)
-                if becomes.isEmpty { Text("Ничего не добавлено.").foregroundStyle(.secondary) }
-                ForEach(becomes, id: \.fact) { AddonComponentRow(item: $0) }
-            }
-        }
-        let files = preview.files ?? []
-        Section("Изменённые файлы: \(files.count)") {
-            if files.isEmpty { Text("Файлы не изменились.").foregroundStyle(.secondary) }
-            else if files.count <= 12 { fileRows(files) }
-            else { ScrollView { LazyVStack(alignment: .leading, spacing: 6) { fileRows(files) } }.frame(height: 200) }
-        }
-    }
-    private func version(_ version: String?, _ commit: String) -> some View {
-        LabeledContent("Версия \(version?.isEmpty == false ? version! : "не указана")") { Text(commit).font(.callout.monospaced()).textSelection(.enabled) }
-    }
-    private func fileRows(_ files: [String]) -> some View {
-        ForEach(files, id: \.self) { line in
-            let kind = switch line.first { case "+": "Добавлен"; case "-": "Удалён"; default: "Изменён" }
-            HStack(alignment: .firstTextBaseline) { Text(kind).foregroundStyle(.secondary).frame(width: 80, alignment: .leading); Text(String(line.dropFirst(2))).font(.callout.monospaced()).textSelection(.enabled) }.accessibilityElement(children: .combine)
-        }
+    private func changes(_ preview: AddonPreview) -> some View {
+        AddonChangesSections(preview: preview, installed: installed)
     }
     @ViewBuilder private var buttons: some View {
         HStack {

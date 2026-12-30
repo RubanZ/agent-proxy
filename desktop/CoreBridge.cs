@@ -10,9 +10,15 @@ public sealed class CoreBridge
     public async Task<string> Call(string[] args, string? input = null)
     {
         var info = new ProcessStartInfo(Executable) { RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true, UseShellExecute = false, CreateNoWindow = true,StandardInputEncoding=new UTF8Encoding(false),StandardOutputEncoding=new UTF8Encoding(false),StandardErrorEncoding=new UTF8Encoding(false) }; info.ArgumentList.Add("--data-dir"); info.ArgumentList.Add(DataDirectory); foreach (var arg in args) info.ArgumentList.Add(arg);
-        using var p = new Process { StartInfo = info }; p.Start(); if (input != null) await p.StandardInput.WriteAsync(input); p.StandardInput.Close(); var output = p.StandardOutput.ReadToEndAsync(); var errors = p.StandardError.ReadToEndAsync(); using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(args.FirstOrDefault() is "profile-save" or "secret" ? 60 : 15));
-        try { await p.WaitForExitAsync(timeout.Token); } catch { p.Kill(true); if(args.FirstOrDefault()=="profile-save"||args.FirstOrDefault()=="secret"&&args.ElementAtOrDefault(1) is "set" or "delete")throw new ProfileSavePendingException();throw new InvalidOperationException("AgentProxy не ответил вовремя"); }
+        using var p = new Process { StartInfo = info }; p.Start(); var output = p.StandardOutput.ReadToEndAsync(); var errors = p.StandardError.ReadToEndAsync(); if (input != null) await p.StandardInput.WriteAsync(input); p.StandardInput.Close(); using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(args.FirstOrDefault() == "addon" && args.ElementAtOrDefault(1) is "install" or "update" ? 330 : args.FirstOrDefault() is "profile-save" or "secret" or "addon" ? 60 : 15));
+        try { await p.WaitForExitAsync(timeout.Token); } catch { if(!p.HasExited)p.Kill(true); if(args.FirstOrDefault()=="profile-save"||args.FirstOrDefault()=="secret"&&args.ElementAtOrDefault(1) is "set" or "delete")throw new ProfileSavePendingException();if(args.FirstOrDefault()=="addon")throw new InvalidOperationException("AgentProxy не ответил вовремя. Результат операции с дополнением неизвестен: сначала сверьте состояние со службой, затем повторите нужное действие.");throw new InvalidOperationException("AgentProxy не ответил вовремя"); }
         string text = await output, error = await errors;
+        if (p.ExitCode != 0 && args.FirstOrDefault() == "addon")
+        {
+            // Key values must never be reflected by an error from a helper.
+            if (args.ElementAtOrDefault(1) == "key") throw new InvalidOperationException("Не удалось изменить ключ. Проверьте системное хранилище и повторите; значение не показывается.");
+            throw new InvalidOperationException("Дополнения: " + (error.Length > 0 ? error.Trim()[..Math.Min(error.Trim().Length, 1500)] : "Команда не выполнена. Проверьте связь со службой и повторите."));
+        }
         if (p.ExitCode != 0 && args.FirstOrDefault() == "bypass")
         {
             int index = error.IndexOf("Исключения:", StringComparison.Ordinal);
@@ -26,6 +32,13 @@ public sealed class CoreBridge
         return text;
     }
     public async Task<JsonObject> Json(string[] args, string? input = null) => (JsonNode.Parse(await Call(args, input)) as JsonObject) ?? throw new InvalidOperationException("Неверный ответ ядра");
+    public string TerminalCommand(string agent, string? project = null)
+    {
+        bool windows = OperatingSystem.IsWindows();
+        string Quote(string value) => "'" + value.Replace("'", windows ? "''" : "'\"'\"'") + "'";
+        var command = (windows ? "& " : "") + Quote(Executable) + " --data-dir " + Quote(DataDirectory) + " run " + Quote(agent) + " --";
+        return project == null ? command : (windows ? "Set-Location -LiteralPath " : "cd -- ") + Quote(project) + (windows ? "\n" : " && ") + command;
+    }
     public void Launch(string agent)
     {
         if (OperatingSystem.IsWindows())

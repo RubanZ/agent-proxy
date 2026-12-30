@@ -12,38 +12,53 @@ namespace AgentProxy.Desktop;
 
 public sealed class MainWindow : Window
 {
-    readonly CoreBridge core = new(); readonly StackPanel page = new() { Spacing = 16 }; readonly TextBlock status = new() { Text = "Подключение к AgentProxy…" }; readonly TextBlock message = new() { TextWrapping = TextWrapping.Wrap }; readonly ListBox nav = new() { ItemsSource = new[] { "Обзор", "Агенты", "Прокси", "Токены", "Защита" } };
+    readonly CoreBridge core = new(); readonly StackPanel page = new() { Spacing = 16 }; readonly TextBlock status = new() { Text = "Подключение к AgentProxy…" }; readonly TextBlock message = new() { TextWrapping = TextWrapping.Wrap }; readonly ListBox nav = new() { ItemsSource = new[] { "Обзор", "Агенты", "Прокси", "Токены", "Защита", "Дополнения", "Быстрый запуск" } };
     JsonObject snapshot = new(); bool busy; readonly bool smoke; DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(3) };
     JsonObject? connectionEngine; bool engineUpdatesRequested;
+    readonly RouteDrafts routeDrafts = new();
+    readonly Dictionary<string, JsonObject> routeBaselines = [];
+    string selectedAgent = "codex";
+    readonly AddonsPanel addons;
+    JsonArray installedAgents = [];
+    HashSet<string> hiddenAgents = [];
+    string? discoveryError;
+    bool RouteDirty(JsonObject saved) => routeDrafts.Dirty(saved);
+    static StackPanel Actions(params Control[] controls) { var wrap = new WrapPanel(); foreach(var c in controls) { c.Margin = new Thickness(0,0,10,6); wrap.Children.Add(c); } return new StackPanel { Children = { wrap } }; }
+    void OpenRoute(string id) { selectedAgent = id; nav.SelectedIndex = 1; Render(); }
+    async Task OpenAddons() { nav.SelectedIndex = 5; await addons.Load(Running, snapshot["addonVersion"]?.GetValue<int>() == 1); }
+
     bool EngineUpdating => connectionEngine?["updateState"]?.ToString() is "checking" or "installing";
     string? pendingProfileOperation;
     JsonObject? pendingProfileDraft; ulong pendingProfileRevision;
     JsonObject Config => (JsonObject)snapshot["config"]!; bool Running => snapshot["running"]?.GetValue<bool>() == true;
     static TextBlock Text(string text, int size = 14) => new() { Text = text, FontSize = size, TextWrapping = TextWrapping.Wrap };
     static StackPanel Stack(params Control[] children) { var s = new StackPanel { Spacing = 12 }; foreach (var c in children) s.Children.Add(c); return s; }
-    static Border Card(Control c) => new() { Child = c, Padding = new Thickness(20), CornerRadius = new CornerRadius(10), BorderBrush = new SolidColorBrush(Color.FromArgb(70, 128, 128, 128)), BorderThickness = new Thickness(1) };
+    static Border Card(Control c) => new() { Child = c, Padding = new Thickness(0,12,0,12) };
     Button Button(string label, Func<Task> action) { var b = new Button { Content = label }; b.Click += async (_, _) => await Act(action); return b; }
     public MainWindow(bool smoke)
     {
         this.smoke = smoke;
+        addons = new AddonsPanel(core);
+        try { var file = Path.Combine(core.DataDirectory,"agent-visibility.json"); if(File.Exists(file)) hiddenAgents = System.Text.Json.JsonSerializer.Deserialize<HashSet<string>>(File.ReadAllText(file)) ?? []; }
+        catch { message.Text = "Не удалось прочитать видимость агентов."; }
 #if DEBUG
         Title = "AgentProxy Dev";
 #else
         Title = "AgentProxy";
 #endif
         Width = 1120; Height = 800; MinWidth = 860; MinHeight = 600;
-        var left = Stack(Text(Title!, 24), Text(OperatingSystem.IsWindows() ? "WINDOWS" : "LINUX", 12), nav, status); left.Width = 210; left.Margin = new Thickness(20);
-        var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Children = { Button("Обновить", Refresh), Button("Запустить AgentProxy", async () => { await core.Call(["start"]); engineUpdatesRequested=false;connectionEngine=null;await Refresh(); }), Button("Остановить AgentProxy…", ConfirmStop) } };
+        var left = Stack(Text(Title!, 18), nav, status); left.Width = 210; left.Margin = new Thickness(20);
+        var toolbar = Actions(Button("Обновить", Refresh), Button("Запустить AgentProxy", async () => { await core.Call(["start"]); engineUpdatesRequested=false;connectionEngine=null;await Refresh(); }), Button("Остановить AgentProxy…", ConfirmStop));
         var scroll = new ScrollViewer { Content = page, VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto, Margin = new Thickness(0,16,0,0) };
         var right = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*"), Margin = new Thickness(24) };
         right.Children.Add(toolbar);Grid.SetRow(message,1);right.Children.Add(message);Grid.SetRow(scroll,2);right.Children.Add(scroll);
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") }; grid.Children.Add(left); Grid.SetColumn(right, 1); grid.Children.Add(right); Content = grid;
-        nav.SelectionChanged += (_, _) => {if(nav.SelectedIndex!=2)engineUpdatesRequested=false;Render();}; nav.SelectedIndex = 0;
+        nav.SelectionChanged += async (_, _) => {if(nav.SelectedIndex!=2)engineUpdatesRequested=false;Render();if(nav.SelectedIndex==5)await addons.Load(Running,snapshot["addonVersion"]?.GetValue<int>()==1);}; nav.SelectedIndex = 0;
         Opened += async (_, _) => { if (smoke && Environment.GetEnvironmentVariable("AGENTPROXY_DEV_SMOKE") != "1") { Environment.ExitCode = 2; Close(); return; } await Act(async () => { await core.Call(["start"]); engineUpdatesRequested=false;connectionEngine=null;await Refresh(); }); if (smoke) await Smoke(); };
         timer.Tick += async (_, _) => { if (!busy && Running) { if(nav.SelectedIndex is 0 or 3) await Act(Refresh); else if(nav.SelectedIndex==2) await Act(CheckEngine); } }; timer.Start(); Closed += (_, _) => timer.Stop();
     }
     async Task Act(Func<Task> work) { if (busy) return; busy = true; message.Text = ""; try { await work(); } catch (Exception e) { message.Text = e is InvalidOperationException ? e.Message : "Не удалось выполнить операцию. Данные профиля не изменены автоматически."; } finally { busy = false; } }
-    async Task Refresh() { try { var loaded = await core.Json(["status"]); if ((loaded["protocolVersion"]?.GetValue<int>() ?? 0) < 2) throw new InvalidOperationException("Работает старое ядро AgentProxy. Завершите свои сессии и перезапустите AgentProxy вручную; оно не будет остановлено автоматически."); snapshot = loaded; status.Text = $"AgentProxy работает · сессий: {snapshot["sessions"]?.AsArray().Count ?? 0}"; if(connectionEngine==null){try{connectionEngine=await core.Json(["engine","status"]);}catch{}} Render(); } catch { snapshot["running"]=false;status.Text="Связь с AgentProxy потеряна";throw;} }
+    async Task Refresh() { try { var loaded = await core.Json(["status"]); if ((loaded["protocolVersion"]?.GetValue<int>() ?? 0) < 2) throw new InvalidOperationException("Работает старое ядро AgentProxy. Завершите свои сессии и перезапустите AgentProxy вручную; оно не будет остановлено автоматически."); snapshot = loaded; await DiscoverAgents(); status.Text = $"AgentProxy работает · сессий: {snapshot["sessions"]?.AsArray().Count ?? 0}"; if(connectionEngine==null){try{connectionEngine=await core.Json(["engine","status"]);}catch{}} Render(); if(nav.SelectedIndex==5)await addons.Load(Running,snapshot["addonVersion"]?.GetValue<int>()==1); } catch { snapshot["running"]=false;status.Text="Связь с AgentProxy потеряна";throw;} }
     async Task CheckEngine(){connectionEngine=await core.Json(["engine","status"]);Render();}
     async Task UpdateEngine(bool force=false) { connectionEngine=await core.Json(["engine",force?"refresh":"updates"]);Render(); }
     async Task InstallEngine() { var version=connectionEngine?["availableVersion"]?.ToString();if(string.IsNullOrEmpty(version)||connectionEngine?["canInstall"]?.GetValue<bool>()!=true)return;connectionEngine=await core.Json(["engine","install"],new JsonObject{["version"]=version}.ToJsonString());Render(); }
@@ -55,44 +70,120 @@ public sealed class MainWindow : Window
     void Render()
     {
         page.Children.Clear(); if (snapshot["config"] == null) { page.Children.Add(Text("Запустите AgentProxy, чтобы загрузить профили и состояние.", 22)); return; }
-        page.Children.Add(Text(nav.SelectedItem?.ToString() ?? "Обзор", 30));
-        switch (nav.SelectedIndex) { case 1: Agents(); break; case 2: Proxies(); break; case 3: Usage(); break; case 4: Protection(); break; default: Overview(); break; }
+        page.Children.Add(Text(nav.SelectedItem?.ToString() ?? "Обзор", 24));
+        switch (nav.SelectedIndex) { case 1: Agents(); break; case 2: Proxies(); break; case 3: Usage(); break; case 4: Protection(); break; case 5: page.Children.Add(addons); break; case 6: QuickLaunch(); break; default: Overview(); break; }
     }
     HyperlinkButton ReleaseLink() => new() { Content = "Официальный выпуск", NavigateUri = new Uri(connectionEngine?["releaseURL"]?.ToString() is {Length:>0} link ? link : SingBoxRelease.Url) };
+    async Task DiscoverAgents()
+    {
+        try {
+            var paths = new JsonObject();
+            foreach(var a in Config["agents"]!.AsArray()) paths[a!["id"]!.ToString()] = a["executable"]!.ToString();
+            installedAgents = JsonNode.Parse(await core.Call(["discover-agents"], paths.ToJsonString()))!.AsArray();
+            discoveryError = null;
+        } catch { discoveryError = "Не удалось обновить обнаружение CLI. Показан прежний список. Повторите обновление."; }
+    }
     void Overview()
     {
-        page.Children.Add(Text("Отдельный маршрут для каждого агента. Настройки действуют на новые запуски.")); page.Children.Add(Card(Text($"Профилей: {Config["profiles"]!.AsArray().Count}   •   Активных сессий: {snapshot["sessions"]!.AsArray().Count}")));
-        var tokens = TokenUsageSummary.From(snapshot["usage"]?.AsArray());
-        var tokenValue = Text(tokens.Value, 26);
-        ToolTip.SetTip(tokenValue, tokens.Exact);
-        Avalonia.Automation.AutomationProperties.SetName(tokenValue, tokens.Exact);
-        var usageCard = Stack(tokenValue, Text("Расход токенов"));
-        if (tokens.Detail.Length > 0) usageCard.Children.Add(Text(tokens.Detail));
-        page.Children.Add(Card(usageCard));
-        if (Config["profiles"]!.AsArray().Count == 0) page.Children.Add(Card(Stack(Text("Начните с прокси", 22), Text("Вставьте HTTP, HTTPS, SOCKS5 или одиночную VLESS/Trojan/SS/VMess/Hysteria2/TUIC ссылку. Для новых схем установите ядро sing-box в разделе «Прокси»."), Button("Добавить профиль", () => EditProfile(null)))));
-        foreach (var a in Config["agents"]!.AsArray()) { var agent = a!.AsObject(); string id = agent["id"]!.GetValue<string>(); page.Children.Add(Card(Stack(Text(agent["name"]!.GetValue<string>(), 20), Text($"Режим: {agent["mode"]} · {(string.IsNullOrEmpty(agent["profileID"]?.ToString()) ? "Прокси не выбран" : "Профиль выбран")} · {(string.IsNullOrEmpty(agent["profileID"]?.ToString())?"Выберите профиль":ProtectionBlocks(agent)?"Защита недоступна — запуск заблокирован":"Можно запускать")}"), LaunchButton(agent, id)))); }
-        foreach (var s in snapshot["sessions"]!.AsArray()) page.Children.Add(Card(Text($"{s!["agent"]} · ошибок прокси: {s["failures"]}")));
+        page.Children.Add(Text("Агенты для следующего запуска",20));
+        page.Children.Add(Text("Назначения ниже действуют на новые запуски. Открытые сессии сохраняют прежние маршруты."));
+        if(discoveryError!=null)page.Children.Add(Text(discoveryError));
+        var table = new Grid { ColumnDefinitions = new ColumnDefinitions("1.2*,1.2*,1.5*,Auto"), RowDefinitions = new RowDefinitions("Auto") };
+        void Cell(Control control,int row,int column) { control.Margin = new Thickness(0,8,12,8); Grid.SetRow(control,row); Grid.SetColumn(control,column); table.Children.Add(control); }
+        foreach(var (label,col) in new[]{("Агент",0),("Профиль",1),("Защита",2),("Действия",3)})Cell(Text(label),0,col);
+        int row=0;
+        var visible=installedAgents.OfType<JsonObject>().Where(a=>!hiddenAgents.Contains(a["id"]!.ToString())).ToArray();
+        foreach(var found in visible)
+        {
+            row++;table.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+            string id=found["id"]!.ToString();var agent=Config["agents"]!.AsArray().OfType<JsonObject>().FirstOrDefault(a=>a["id"]!.ToString()==id);
+            Cell(Text(found["name"]!.ToString()),row,0);
+            if(agent!=null&&found["managed"]?.GetValue<bool>()==true){
+                Cell(Text(RouteDrafts.Profile(Config,agent["profileID"]?.ToString())),row,1);
+                Cell(Text(RouteDrafts.Mode(agent["mode"]?.ToString())+(RouteDirty(agent)?"\nЕсть черновик":"")),row,2);
+                Cell(Actions(Button("Маршрут",()=>{OpenRoute(id);return Task.CompletedTask;}),LaunchButton(agent,id)),row,3);
+            }else {Cell(Text("—"),row,1);Cell(Text(found["reason"]?.ToString()??"Запуск не поддерживается"),row,2);}
+        }
+        page.Children.Add(table);
+        if(visible.Length==0)page.Children.Add(Stack(Text("Агенты не найдены или скрыты."),Button("Найти и настроить агентов",()=>{nav.SelectedIndex=1;return Task.CompletedTask;})));
+        if(Config["profiles"]!.AsArray().Count==0)page.Children.Add(Button("Добавить прокси-профиль",()=>EditProfile(null)));
+        page.Children.Add(Actions(Button("Дополнения",OpenAddons),Button("Быстрый запуск",()=>{nav.SelectedIndex=6;return Task.CompletedTask;})));
+        page.Children.Add(Text("Текущие сессии",20));
+        var sessions=snapshot["sessions"]!.AsArray();
+        if(sessions.Count==0)page.Children.Add(Text("Активных сессий нет."));
+        foreach(var session in sessions)page.Children.Add(Text($"{session!["agent"]} · профиль сессии: {session["profile"]} · {RouteDrafts.Mode(session["mode"]?.ToString())} · ошибок прокси: {session["failures"]}"));
+        var tokens=TokenUsageSummary.From(snapshot["usage"]?.AsArray());
+        var summary=Text($"Профилей: {Config["profiles"]!.AsArray().Count} · сессий: {sessions.Count} · токены: {tokens.Value}");
+        ToolTip.SetTip(summary,tokens.Exact);Avalonia.Automation.AutomationProperties.SetName(summary,tokens.Exact);page.Children.Add(summary);
+        page.Children.Add(Text("Сеть остальных приложений не меняется."));
     }
-    static bool ProtectionBlocks(JsonObject a) => a["mode"]!.ToString() == "strict" || a["mode"]!.ToString() == "guarded" && !OperatingSystem.IsMacOS();
-    Button LaunchButton(JsonObject a, string id, Func<bool>? hasChanges = null) { var button=Button("Открыть в терминале", async () => { if(hasChanges?.Invoke()==true)throw new InvalidOperationException("Сначала сохраните или отмените изменения агента."); if (string.IsNullOrEmpty(a["profileID"]?.ToString())) throw new InvalidOperationException("Выберите прокси-профиль в настройках агента."); if (ProtectionBlocks(a)) throw new InvalidOperationException("Обязательная защита на этой ОС не подтверждена. Запуск заблокирован."); core.Launch(id); await Task.CompletedTask; });button.IsEnabled=hasChanges?.Invoke()!=true&&!ProtectionBlocks(a)&&!string.IsNullOrEmpty(a["profileID"]?.ToString());ToolTip.SetTip(button,ProtectionBlocks(a)?"Защита недоступна: запуск заблокирован. Режим выбирается в разделе Агенты.":"Запуск через выбранный прокси-профиль");return button; }
+    static bool ProtectionBlocks(JsonObject a) => RouteDrafts.Blocks(a["mode"]?.ToString());
+    bool Available(JsonObject a) => Running && !RouteDirty(a) && !ProtectionBlocks(a) && !string.IsNullOrEmpty(a["profileID"]?.ToString()) && !hiddenAgents.Contains(a["id"]!.ToString()) && installedAgents.OfType<JsonObject>().Any(f=>f["id"]?.ToString()==a["id"]!.ToString()&&f["managed"]?.GetValue<bool>()==true);
+    Button LaunchButton(JsonObject a,string id,Func<bool>? hasChanges=null)
+    {
+        var button=Button("Открыть в терминале",async()=>{
+            if(RouteDirty(a)||hasChanges?.Invoke()==true)throw new InvalidOperationException("Сначала сохраните или отмените черновик маршрута.");
+            if(!Available(a))throw new InvalidOperationException("Запуск заблокирован. Проверьте CLI, профиль и выбранный режим защиты в маршруте.");
+            core.Launch(id);await Task.CompletedTask;
+        });
+        button.IsEnabled=Available(a)&&hasChanges?.Invoke()!=true;
+        ToolTip.SetTip(button,ProtectionBlocks(a)?"Защита недоступна на этой ОС. Запуск заблокирован; режим автоматически не меняется.":"Для запуска нужны сохранённый маршрут, доступный CLI и выбранный профиль.");
+        Avalonia.Automation.AutomationProperties.SetName(button,"Открыть "+a["name"]);
+        return button;
+    }
     void Agents()
     {
-        foreach (var node in Config["agents"]!.AsArray())
-        {
-            var a = (JsonObject)node!.DeepClone(); string id = a["id"]!.ToString(); var profiles = Config["profiles"]!.AsArray(); var names = new List<string> { "Прокси не выбран" }; names.AddRange(profiles.Select(p => p!["name"]!.ToString())); var select = new ComboBox { ItemsSource = names, SelectedIndex = 0, HorizontalAlignment = HorizontalAlignment.Stretch }; for (int i = 0; i < profiles.Count; i++) if (profiles[i]!["id"]!.ToString() == a["profileID"]!.ToString()) select.SelectedIndex = i + 1;
-            var mode = new ComboBox { ItemsSource = new[] { "Guarded — обязательная защита", "Только API — без изоляции потомков", "Strict — системная изоляция" }, SelectedIndex = a["mode"]!.ToString() switch { "api" => 1, "strict" => 2, _ => 0 }, HorizontalAlignment = HorizontalAlignment.Stretch }; var path = new TextBox { Text = a["executable"]!.ToString(), PlaceholderText = "Абсолютный путь к исходному CLI" };
-            string SelectedProfile() => select.SelectedIndex > 0 ? profiles[select.SelectedIndex - 1]!["id"]!.ToString() : "";
-            string SelectedMode() => mode.SelectedIndex switch { 1 => "api", 2 => "strict", _ => "guarded" };
-            bool Dirty() => SelectedProfile()!=a["profileID"]!.ToString() || SelectedMode()!=a["mode"]!.ToString() || (path.Text??"")!=a["executable"]!.ToString();
-            var hint=Text("");
-            var save=Button("Сохранить", async () => { var c=(JsonObject)Config.DeepClone();var row=c["agents"]!.AsArray().First(x=>x!["id"]!.ToString()==id)!;row["profileID"]=SelectedProfile();row["mode"]=SelectedMode();row["executable"]=path.Text??"";await Save(c); });
-            var check=Button("Проверить выбранный прокси",async()=>{if(Dirty())throw new InvalidOperationException("Сначала сохраните или отмените изменения агента.");await core.Call(["check",id]);message.Text="Прокси отвечает по TCP/TLS. Авторизация и API не проверялись.";});
-            var launch=LaunchButton(a,id,Dirty);
-            var cancel=Button("Отменить изменения",()=>{select.SelectedIndex=0;for(int i=0;i<profiles.Count;i++)if(profiles[i]!["id"]!.ToString()==a["profileID"]!.ToString())select.SelectedIndex=i+1;mode.SelectedIndex=a["mode"]!.ToString() switch{"api"=>1,"strict"=>2,_=>0};path.Text=a["executable"]!.ToString();return Task.CompletedTask;});
-            void UpdateActions(){bool dirty=Dirty();save.IsEnabled=dirty;cancel.IsEnabled=dirty;check.IsEnabled=!dirty&&!string.IsNullOrEmpty(a["profileID"]!.ToString());launch.IsEnabled=!dirty&&!ProtectionBlocks(a)&&!string.IsNullOrEmpty(a["profileID"]!.ToString());hint.Text=dirty?"Сохраните или отмените изменения, чтобы проверять прокси и запускать агента.":"";}
-            select.SelectionChanged+=(_,_)=>UpdateActions();mode.SelectionChanged+=(_,_)=>UpdateActions();path.PropertyChanged+=(_,e)=>{if(e.Property==TextBox.TextProperty)UpdateActions();};UpdateActions();
-            page.Children.Add(Card(Stack(Text(a["name"]!.ToString(),22),Text("Прокси-профиль"),select,Text("Защита запуска"),mode,Text("Guarded и Strict на Windows/Linux блокируют запуск. Только API — явный ограниченный режим, прямые соединения потомков возможны."),path,hint,save,cancel,check,launch)));
+        var rows=Config["agents"]!.AsArray().OfType<JsonObject>().ToArray();
+        if(rows.Length==0){page.Children.Add(Text("Нет поддерживаемых агентов в настройках."));return;}
+        var picker=new ComboBox { ItemsSource=rows.Select(a=>a["name"]!.ToString()).ToArray(),SelectedIndex=Math.Max(0,Array.FindIndex(rows,a=>a["id"]!.ToString()==selectedAgent)),HorizontalAlignment=HorizontalAlignment.Stretch };
+        Avalonia.Automation.AutomationProperties.SetName(picker,"Агент");
+        page.Children.Add(Text("Агент"));page.Children.Add(picker);
+        picker.SelectionChanged+=(_,_)=>{if(picker.SelectedIndex>=0){selectedAgent=rows[picker.SelectedIndex]["id"]!.ToString();Render();}};
+        page.Children.Add(Text("При переключении черновик сохраняется у своего агента. Запуск доступен после сохранения или отмены."));
+        var saved=rows[picker.SelectedIndex];string id=saved["id"]!.ToString();var draft=routeDrafts.Value(saved);
+        var profiles=Config["profiles"]!.AsArray();
+        var names=new[]{"Не выбран"}.Concat(profiles.Select(p=>p!["name"]!.ToString())).ToArray();
+        var select=new ComboBox { ItemsSource=names,SelectedIndex=0,HorizontalAlignment=HorizontalAlignment.Stretch };
+        for(int i=0;i<profiles.Count;i++)if(profiles[i]!["id"]!.ToString()==draft["profileID"]!.ToString())select.SelectedIndex=i+1;
+        var mode=new ComboBox { ItemsSource=new[]{"Guarded — обязательная защита","Только API — без изоляции потомков","Strict — системная изоляция"},SelectedIndex=draft["mode"]!.ToString() switch{"api"=>1,"strict"=>2,_=>0},HorizontalAlignment=HorizontalAlignment.Stretch };
+        var path=new TextBox { Text=draft["executable"]!.ToString(),PlaceholderText="Абсолютный путь к исходному CLI" };
+        Avalonia.Automation.AutomationProperties.SetName(select,"Прокси-профиль");Avalonia.Automation.AutomationProperties.SetName(mode,"Защита запуска");Avalonia.Automation.AutomationProperties.SetName(path,"Путь CLI");
+        var hint=Text("");
+        var save=Button("Сохранить",async()=>{
+            var latest=await core.Json(["status"]);
+            var current=latest["config"]!["agents"]!.AsArray().First(a=>a!["id"]!.ToString()==id)!;
+            if(routeBaselines.TryGetValue(id,out var baseline)&&!JsonNode.DeepEquals(baseline,current))throw new InvalidOperationException("Маршрут изменён в другом окне. Черновик сохранён. Сверьте его с текущим состоянием или отмените изменения.");
+            var config=latest["config"]!.AsObject();var index=config["agents"]!.AsArray().IndexOf(current);config["agents"]!.AsArray()[index]=routeDrafts.Value(saved);
+            await core.Call(["config","set"],config.ToJsonString());routeDrafts.Cancel(id);routeBaselines.Remove(id);await Refresh();message.Text="Сохранено для следующего запуска. Открытые сессии не изменились.";
+        });
+        var cancel=Button("Отменить изменения",()=>{routeDrafts.Cancel(id);routeBaselines.Remove(id);select.SelectedIndex=0;for(int i=0;i<profiles.Count;i++)if(profiles[i]!["id"]!.ToString()==saved["profileID"]!.ToString())select.SelectedIndex=i+1;mode.SelectedIndex=saved["mode"]!.ToString() switch{"api"=>1,"strict"=>2,_=>0};path.Text=saved["executable"]!.ToString();return Task.CompletedTask;});
+        var check=Button("Проверить прокси",async()=>{if(RouteDirty(saved))throw new InvalidOperationException("Сначала сохраните или отмените черновик.");await core.Call(["check",id]);message.Text="Прокси отвечает по TCP/TLS. Авторизация и API не проверялись.";});
+        var launch=LaunchButton(saved,id);
+        void Update(){
+            var next=(JsonObject)saved.DeepClone();next["profileID"]=select.SelectedIndex>0?profiles[select.SelectedIndex-1]!["id"]!.ToString():"";next["mode"]=mode.SelectedIndex switch{1=>"api",2=>"strict",_=>"guarded"};next["executable"]=path.Text??"";
+            if(!routeBaselines.ContainsKey(id))routeBaselines[id]=(JsonObject)saved.DeepClone();
+            routeDrafts.Set(next);bool dirty=RouteDirty(saved);save.IsEnabled=dirty;cancel.IsEnabled=dirty;check.IsEnabled=!dirty&&!string.IsNullOrEmpty(saved["profileID"]?.ToString());launch.IsEnabled=Available(saved);hint.Text=dirty?"Для нового запуска: сохраните или отмените изменения. Открытые сессии не изменятся.":"";
         }
+        select.SelectionChanged+=(_,_)=>Update();mode.SelectionChanged+=(_,_)=>Update();path.PropertyChanged+=(_,e)=>{if(e.Property==TextBox.TextProperty)Update();};Update();
+        page.Children.Add(Stack(Text(saved["name"]!.ToString(),20),Text($"Сохранено: {RouteDrafts.Profile(Config,saved["profileID"]?.ToString())} · {RouteDrafts.Mode(saved["mode"]?.ToString())}"),Text("Прокси-профиль"),select,Text("Защита запуска"),mode,Text("Guarded и Strict на Windows/Linux блокируют запуск. «Только API» выбирается явно и допускает прямые соединения потомков."),Text("Путь к исходному CLI"),path,hint,Actions(save,cancel),Actions(check,launch)));
+        page.Children.Add(new Separator());page.Children.Add(Text("Обнаружение и видимость",20));
+        if(discoveryError!=null)page.Children.Add(Text(discoveryError));
+        page.Children.Add(Button("Обновить список",async()=>{await DiscoverAgents();Render();}));
+        foreach(var found in installedAgents.OfType<JsonObject>()){
+            string foundId=found["id"]!.ToString();
+            var visible=new CheckBox{Content=found["name"]!.ToString(),IsChecked=!hiddenAgents.Contains(foundId)};
+            visible.IsCheckedChanged+=(_,_)=>{var next=new HashSet<string>(hiddenAgents);if(visible.IsChecked==true)next.Remove(foundId);else next.Add(foundId);try{Directory.CreateDirectory(core.DataDirectory);File.WriteAllText(Path.Combine(core.DataDirectory,"agent-visibility.json"),System.Text.Json.JsonSerializer.Serialize(next));hiddenAgents=next;}catch{message.Text="Видимость не сохранена. Проверьте доступ к каталогу данных.";}};page.Children.Add(visible);
+            page.Children.Add(Text(found["path"]!.ToString()));if(found["managed"]?.GetValue<bool>()!=true)page.Children.Add(Text(found["reason"]?.ToString()??"Запуск не поддерживается"));
+        }
+        page.Children.Add(Text("Видимость меняет только обзор и быстрый запуск. CLI, профили и сессии сохраняются."));
+    }
+    void QuickLaunch()
+    {
+        page.Children.Add(Text("Используется сохранённый маршрут. Терминал не выбирает рабочую папку. Выполните команду в каталоге проекта; проектные дополнения подключатся только в выбранных папках."));
+        foreach(var a in Config["agents"]!.AsArray().OfType<JsonObject>().Where(a=>!hiddenAgents.Contains(a["id"]!.ToString()))){
+            page.Children.Add(Text(a["name"]!.ToString(),20));page.Children.Add(LaunchButton(a,a["id"]!.ToString()));page.Children.Add(new SelectableTextBlock{Text=core.TerminalCommand(a["id"]!.ToString()),TextWrapping=TextWrapping.Wrap});
+        }
+        page.Children.Add(Button("Настроить дополнения и папки",OpenAddons));
     }
     async Task BeginEngineCheck(){try{await UpdateEngine();}catch{message.Text="Не удалось проверить выпуски. Повторите проверку.";}}
     async Task EditBypass()
@@ -112,7 +203,7 @@ public sealed class MainWindow : Window
         ToolTip.SetTip(exclusions, summary);
         var profileActions = new StackPanel
         {
-            Orientation = Orientation.Horizontal, Spacing = 12,
+            Orientation = Orientation.Vertical, Spacing = 12,
             Children = { Button("Добавить профиль", () => EditProfile(null)), exclusions }
         };
         if(!engineUpdatesRequested && Running) {engineUpdatesRequested=true;_ = BeginEngineCheck();}
@@ -191,7 +282,9 @@ public sealed class MainWindow : Window
     void Protection() { page.Children.Add(Card(Stack(Text("Защита по платформам", 22), Text("macOS: проверяемый Sandbox дерева процессов. Windows/Linux: Guard и Strict пока недоступны и блокируют запуск. API-режим задаёт прокси окружением, без защиты от обхода дочерними командами."), Text("Сбой прокси не включает прямой fallback в брокере. Системная изоляция DNS/IPv6/UDP/IPC не заявляется. Не активируются расширения, firewall или настройки сети хоста.")))); }
     async Task Smoke() { if(ConnectionAcceptance.Enabled){await ConnectionAcceptance.Run(core,this,page);if(Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime acceptance)acceptance.Shutdown(Environment.ExitCode);return;} try { if (snapshot["config"] == null) throw new InvalidOperationException("No core"); await DesktopSmoke.Run(core, this, page); Environment.ExitCode = 0; } catch (Exception error) { Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new{desktopSmoke="failed",phase=DesktopSmoke.Phase,errorClass=error.GetType().Name})); Environment.ExitCode = 1; } finally { await DesktopSmoke.Cleanup(core);if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime d) d.Shutdown(Environment.ExitCode); } }
     public Task SmokeRefresh()=>Refresh();
+    internal void SetPreviewSnapshot(JsonObject state, JsonArray discovered) { snapshot = (JsonObject)state.DeepClone(); installedAgents = (JsonArray)discovered.DeepClone(); connectionEngine = new JsonObject { ["state"] = "missing", ["message"] = "Ядро не установлено" }; engineUpdatesRequested = true; Render(); }
     public Task AcceptanceAddEngine(string path)=>AddEngineFile(path);
     public bool SmokeLaunchBlocked()=>page.GetVisualDescendants().OfType<Button>().Where(b=>b.Content?.ToString()=="Открыть в терминале").Count(b=>!b.IsEnabled)==3;
     public void SmokePage(int index) { nav.SelectedIndex = index; Render(); }
+    internal void SmokeAgent(string id) { selectedAgent=id; }
 }
