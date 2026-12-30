@@ -85,8 +85,8 @@ func TestClaudeArguments(t *testing.T) {
 func fakeTrust(calls *int) func([]string) ([]HookTrust, error) {
 	return func(args []string) ([]HookTrust, error) {
 		*calls++
-		return []HookTrust{{Key: "/<session-flags>/config.toml:pre_tool_use:0:0", Hash: "sha256:" + strings.Repeat("a", 64), Command: "'/a b/agentproxy' _addon event PreToolUse"},
-			{Key: "/<session-flags>/config.toml:session_start:0:0", Hash: "sha256:" + strings.Repeat("b", 64), Command: "'/a b/agentproxy' _addon event SessionStart"},
+		return []HookTrust{{Key: "/<session-flags>/config.toml:pre_tool_use:0:0", Hash: "sha256:" + strings.Repeat("a", 64), Command: shellQuote("/a b/agentproxy") + " _addon event PreToolUse"},
+			{Key: "/<session-flags>/config.toml:session_start:0:0", Hash: "sha256:" + strings.Repeat("b", 64), Command: shellQuote("/a b/agentproxy") + " _addon event SessionStart"},
 			{Key: "user", Hash: "sha256:" + strings.Repeat("c", 64), Command: "user-hook"}}, nil
 	}
 }
@@ -101,7 +101,7 @@ func TestCodexArguments(t *testing.T) {
 		t.Fatalf("args %q warnings %q", args, warnings)
 	}
 	for _, want := range []string{
-		`hooks.PreToolUse=[{hooks=[{type="command",command="'/a b/agentproxy' _addon event PreToolUse",timeout=600,additionalContextLimit=`,
+		`hooks.PreToolUse=[{hooks=[{type="command",command=` + toml(shellQuote("/a b/agentproxy")+" _addon event PreToolUse") + `,timeout=600,additionalContextLimit=`,
 		`hooks.SessionStart=[`, `trusted_hash="sha256:aaaa`, `trusted_hash="sha256:bbbb`,
 		`mcp_servers.ap_demo_local={command="/a b/agentproxy",args=["_addon","mcp","demo","local"]`,
 		`mcp_servers.ap_demo_web={url="http://127.0.0.1:1/v1/addons/mcp/demo/web",bearer_token_env_var="AGENTPROXY_ADDON_TOKEN"}`,
@@ -141,7 +141,7 @@ func TestCodexKeepsUserOverrides(t *testing.T) {
 	if len(warnings) != 0 || strings.Count(text, "hooks.PreToolUse=") != 2 || strings.Count(text, "hooks.state=") != 1 {
 		t.Fatalf("%q %q", args, warnings)
 	}
-	if !strings.Contains(text, `hooks.PreToolUse=[{hooks=[{type="command",command="mine"}]},{hooks=[{type="command",command="'/a b/`) || !strings.Contains(text, `{"k"={trusted_hash="h"},"/<session`) {
+	if !strings.Contains(text, `hooks.PreToolUse=[{hooks=[{type="command",command="mine"}]},{hooks=[{type="command",command=`+toml(shellQuote("/a b/agentproxy")+" _addon event PreToolUse")) || !strings.Contains(text, `{"k"={trusted_hash="h"},"/<session`) {
 		t.Errorf("not merged:\n%s", text)
 	}
 	if !slices.Equal(args[len(args)-4:], o.Args[len(o.Args)-4:]) {
