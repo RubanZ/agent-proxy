@@ -162,7 +162,7 @@ func (r *Runner) Server(ctx context.Context, id, name string, stdin io.Reader, s
 	e = c.Run()
 	code, failed := exitCode(c, e)
 	// A stopped session also ends the server with a signal; that is not a failure.
-	if failed != nil || code > 0 && time.Since(started) < time.Minute {
+	if failed != nil || ctx.Err() == nil && code > 0 && time.Since(started) < time.Minute {
 		r.Report(id, fmt.Sprintf("сервер MCP %s завершился с кодом %d: %s", name, code, firstOf(last.String(), failed)))
 	}
 	return code, failed
@@ -221,6 +221,7 @@ func (a Active) serverCommand(ctx context.Context, s Server) (*exec.Cmd, error) 
 	}
 	c := exec.CommandContext(ctx, a.executable(command, base), args...)
 	c.Dir, c.Env = cwd, env
+	softStop(c)
 	return c, nil
 }
 
@@ -350,10 +351,11 @@ func (r *Runner) Hook(ctx context.Context, id string, index int, stdin io.Reader
 		r.Report(id, "хук "+h.Event+": "+e.Error())
 		return 1, e
 	}
+	softStop(c)
 	last := &tail{}
 	c.Stdin, c.Stdout, c.Stderr = stdin, stdout, io.MultiWriter(stderr, last)
 	code, failed := exitCode(c, c.Run())
-	if failed != nil || code != 0 && code != 2 {
+	if failed != nil || ctx.Err() == nil && code != 0 && code != 2 {
 		r.Report(id, fmt.Sprintf("хук %s завершился с кодом %d: %s", h.Event, code, firstOf(last.String(), failed)))
 	}
 	return code, failed

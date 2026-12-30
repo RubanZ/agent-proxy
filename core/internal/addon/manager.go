@@ -204,6 +204,12 @@ func Stage(ctx context.Context, dir string, source Source, installed *Entry) (Pr
 	if e := os.MkdirAll(staging, 0700); e != nil {
 		return Preview{}, e
 	}
+	entries, _ := os.ReadDir(staging)
+	for _, entry := range entries {
+		if info, e := entry.Info(); e == nil && strings.HasPrefix(entry.Name(), ".new-") && time.Since(info.ModTime()) > time.Hour {
+			os.RemoveAll(filepath.Join(staging, entry.Name()))
+		}
+	}
 	tmp, e := os.MkdirTemp(staging, ".new-")
 	if e != nil {
 		return Preview{}, e
@@ -441,6 +447,8 @@ func validKey(name string) bool {
 	return envName.MatchString(name) && !slices.Contains(reservedKeys, up) && !strings.HasSuffix(up, "_PROXY")
 }
 
+var errKeysLost = errors.New("ключи дополнения не найдены в защищённом хранилище, задайте их заново")
+
 // All keys of an add-on share one item in the system secret storage. The item name
 // is random, so a reinstalled add-on cannot pick up keys given to an earlier one.
 func (m *Manager) readKeys(e Entry) (map[string]string, error) {
@@ -453,7 +461,7 @@ func (m *Manager) readKeys(e Entry) (map[string]string, error) {
 		return nil, err
 	}
 	if c.Options == "" || json.Unmarshal([]byte(c.Options), &keys) != nil {
-		return nil, errors.New("ключи дополнения не найдены в защищённом хранилище, задайте их заново")
+		return nil, errKeysLost
 	}
 	return keys, nil
 }
@@ -468,11 +476,10 @@ func (m *Manager) SetKey(id, name, value string) error {
 	}
 	_, e := m.change(id, func(entry *Entry) error {
 		keys, e := m.readKeys(*entry)
-		if e != nil {
-			if value == "" {
-				return e
-			}
+		if errors.Is(e, errKeysLost) {
 			keys = map[string]string{}
+		} else if e != nil {
+			return e
 		}
 		if value == "" {
 			delete(keys, name)

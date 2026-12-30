@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"agentproxy.dev/core/internal/engine"
 )
@@ -219,5 +220,44 @@ func TestDamagedRegistryIsReported(t *testing.T) {
 	}
 	if _, e := m.Enable("x", nil, nil); e == nil {
 		t.Error("a damaged registry was overwritten")
+	}
+}
+
+type brokenSecrets struct{ memorySecrets }
+
+func (brokenSecrets) ReadSecret(string) (engine.Credentials, error) {
+	return engine.Credentials{}, os.ErrPermission
+}
+
+func TestUnreadableStorageKeepsOtherKeys(t *testing.T) {
+	secrets := memorySecrets{}
+	m := OpenManager(dataDir(t), secrets)
+	install(t, m, newRepo(t, demoFiles))
+	m.Enable("demo", nil, nil)
+	if e := m.SetKey("demo", "ONE", "1"); e != nil {
+		t.Fatal(e)
+	}
+	m.secrets = brokenSecrets{secrets}
+	if m.SetKey("demo", "TWO", "2") == nil {
+		t.Error("a temporary storage failure erased the other keys")
+	}
+	if l := m.Launch("claude", m.dir); l == nil || len(l.Addons) != 0 || len(l.Warnings) != 1 {
+		t.Errorf("an add-on without its keys must be skipped with a warning: %+v", l)
+	}
+	m.secrets = secrets
+	if l := m.Launch("claude", m.dir); l.Addons[0].Keys["ONE"] != "1" {
+		t.Error("key lost")
+	}
+}
+
+func TestStageRemovesAbandonedDownloads(t *testing.T) {
+	m := OpenManager(dataDir(t), memorySecrets{})
+	old := filepath.Join(m.dir, "addons", "staging", ".new-old")
+	os.MkdirAll(old, 0700)
+	past := time.Now().Add(-2 * time.Hour)
+	os.Chtimes(old, past, past)
+	install(t, m, newRepo(t, demoFiles))
+	if _, e := os.Stat(old); e == nil {
+		t.Error("abandoned download remains")
 	}
 }

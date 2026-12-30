@@ -170,7 +170,7 @@ func newAddonBench(t *testing.T, mode string) *addonBench {
 	if e := service.store.SetConfig(c); e != nil {
 		t.Fatal(e)
 	}
-	raw, _ := json.Marshal(engine.Bypass{})
+	raw, _ := json.Marshal(engine.Bypass{Rules: []string{}})
 	if e := request(dir, "POST", "/bypass", bytes.NewReader(raw), nil); e != nil {
 		t.Fatal(e)
 	}

@@ -238,3 +238,17 @@ func TestRootIsQuotedForTheShell(t *testing.T) {
 		}
 	}
 }
+
+func TestServerStopsGracefully(t *testing.T) {
+	needShell(t)
+	l := demoLaunch(t, "claude", map[string]string{".claude-plugin/plugin.json": `{"name":"demo"}`,
+		".mcp.json": `{"s":{"command":"/bin/sh","args":["-c","trap 'echo saved; exit 1' TERM; echo ready; while :; do sleep 0.05; done"]}}`})
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(500*time.Millisecond, cancel)
+	var out bytes.Buffer
+	var reports []string
+	testRunner(l, &reports).Server(ctx, "demo", "s", nil, &out, &out)
+	if !strings.Contains(out.String(), "saved") || len(reports) != 0 {
+		t.Errorf("output %q reports %q", out.String(), reports)
+	}
+}
