@@ -221,8 +221,8 @@ func TestWriterWithSyntheticAgents(t *testing.T) {
 				t.Fatalf("%s: runs %d: %+v", writer, len(list), status())
 			}
 			r := list[i]
-			env := strings.Join(r.Env, "\n")
-			if strings.Contains(env, "AGENTPROXY_ADDON") || !strings.Contains(env, "HTTPS_PROXY=http://") || strings.Contains(env, "CODEX_HOME=") {
+			env := strings.ToUpper(strings.Join(r.Env, "\n")) // Windows keeps one of HTTPS_PROXY and https_proxy
+			if strings.Contains(env, "AGENTPROXY_ADDON") || !strings.Contains(env, "HTTPS_PROXY=HTTP://") || strings.Contains(env, "CODEX_HOME=") {
 				t.Errorf("%s: environment", writer)
 			}
 			if args := strings.Join(r.Args, " "); strings.Contains(args, "agentproxy-memory") || strings.Contains(args, "--plugin-dir") || strings.Contains(args, "второй заказ") {
