@@ -378,9 +378,6 @@ func (m *Manager) Add(ctx context.Context, store string, p Project, n Note) (Not
 	return n, m.save(ctx, entry.File, p, &n)
 }
 func (m *Manager) save(ctx context.Context, file string, p Project, n *Note) error {
-	if e := n.check(); e != nil {
-		return e
-	}
 	n.Project = p.Key
 	return m.use(file, func(d *database) error { return d.add(ctx, n) })
 }

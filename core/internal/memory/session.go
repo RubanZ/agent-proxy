@@ -169,7 +169,7 @@ func text(description string, limit int) object {
 
 var tools = []object{
 	{"name": "memory_save", "title": "Save a note",
-		"description": "Save one durable finding for later sessions of Claude Code and Codex in this project. Save: decisions and their reasons, root causes of bugs, non-obvious findings about the code or environment, agreements with the user. Do not save: progress of the current task, plans, summaries of what you did, facts that are obvious from the code or git history. Never save secrets: passwords, tokens, keys, personal data. One note is one fact. Search first; if a note is outdated, pass its id in replaces. Only the user can delete notes.",
+		"description": "Save one durable finding for later sessions of Claude Code and Codex in this project. Save: decisions and their reasons, root causes of bugs, non-obvious findings about the code or environment, agreements with the user. Do not save: progress of the current task, plans, summaries of what you did, facts that are obvious from the code or git history. Never save secrets: passwords, tokens, keys, private links, personal data. A note with a secret is refused: write where the secret is kept instead. One note is one fact. Search first; if a note is outdated, pass its id in replaces. Only the user can delete notes.",
 		"annotations": object{"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false},
 		"inputSchema": object{"type": "object", "required": []string{"title", "text", "keywords"}, "properties": object{
 			"title":    text("The finding itself in one sentence, in the user's language", maxTitle),
@@ -252,9 +252,6 @@ func (s *Session) call(name string, raw json.RawMessage) (any, error) {
 			return nil, invalid
 		}
 		n := Note{Title: in.Title, Text: in.Text, Keywords: in.Keywords, Supersedes: in.Replaces, Agent: s.agent, Project: s.project.Key}
-		if e := n.check(); e != nil {
-			return nil, e
-		}
 		n.Commit = Head(s.project.Folder)
 		e := s.use(callLimit, func(ctx context.Context, d *database) error { return d.add(ctx, &n) })
 		if e != nil {
