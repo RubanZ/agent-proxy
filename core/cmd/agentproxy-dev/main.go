@@ -389,9 +389,9 @@ func start(dir string) error {
 	return errors.New("ядро не запустилось; выполните serve для диагностики")
 }
 func run(dir, agent string, args []string) error {
-	stream := false
-	if len(args) > 0 && args[0] == "--usage-stream" {
-		stream = true
+	stream, plain := false, false
+	for len(args) > 0 && (args[0] == "--usage-stream" || args[0] == "--no-addons") {
+		stream, plain = stream || args[0] == "--usage-stream", plain || args[0] == "--no-addons"
 		args = args[1:]
 	}
 	if len(args) > 0 && args[0] == "--" {
@@ -440,11 +440,12 @@ func run(dir, agent string, args []string) error {
 	var l Lease
 	leased := launchReply{Lease: &l}
 	req := map[string]any{"agent": agent}
-	if v.AddonVersion == addonVersion {
+	if v.AddonVersion == addonVersion && !plain {
 		folder := addonProject(agent, args)
 		req["project"] = folder
 		if v.MemoryVersion == memoryVersion && v.MemoryEnabled && agent != "agy" {
 			if p := memoryProject(folder); p != nil {
+				p.Custom = customProvider(args, p.Folder, p.Root)
 				req["memory"] = p
 			}
 		}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"path"
 	"slices"
@@ -31,6 +32,9 @@ type Session struct {
 	agent   string
 	mu      sync.Mutex
 	shown   map[string]bool // agent session and note
+	jobs    []job           // agent sessions of this launch
+	saved   []string        // titles
+	writer  bool            // a separate agent writes the notes
 }
 
 // Session returns nil while memory is off.
@@ -46,7 +50,40 @@ func (m *Manager) Session(agent string, p Project) (*Session, error) {
 	if e != nil {
 		return nil, e
 	}
-	return &Session{manager: m, file: entry.File, project: p, agent: agent, shown: map[string]bool{}}, nil
+	m.mu.Lock()
+	w, _ := m.cfg.writerFor(entry.Name)
+	m.mu.Unlock()
+	return &Session{manager: m, file: entry.File, project: p, agent: agent, shown: map[string]bool{}, writer: w.reads(agent, p)}, nil
+}
+
+// Finish hands the sessions of a finished launch to the separate agent, if there is one.
+func (s *Session) Finish() {
+	s.mu.Lock()
+	jobs, saved := s.jobs, s.saved
+	s.jobs = nil
+	s.mu.Unlock()
+	for i := range jobs {
+		jobs[i].Saved = saved
+	}
+	if len(jobs) > 0 {
+		s.manager.finish(jobs)
+	}
+}
+
+// seen remembers an agent session: one launch may have several, after /clear.
+func (s *Session) seen(id, path string, prompt bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if id == "" || len(id) > 200 || path == "" {
+		return
+	}
+	i := slices.IndexFunc(s.jobs, func(j job) bool { return j.Session == id })
+	if i < 0 {
+		i = len(s.jobs)
+		s.jobs = append(s.jobs, job{Agent: s.agent, Session: id, Store: s.file, Project: s.project})
+	}
+	s.jobs[i].Path = path
+	s.jobs[i].Prompts = s.jobs[i].Prompts || prompt
 }
 func (s *Session) use(limit time.Duration, f func(context.Context, *database) error) error {
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
@@ -107,12 +144,14 @@ func line(n Note) string {
 
 func (s *Session) hook(event string, raw []byte) any {
 	var in struct {
-		SessionID string `json:"session_id"`
-		Prompt    string `json:"prompt"`
+		SessionID  string `json:"session_id"`
+		Transcript string `json:"transcript_path"`
+		Prompt     string `json:"prompt"`
 	}
 	if json.Unmarshal(raw, &in) != nil {
 		return nil
 	}
+	s.seen(in.SessionID, in.Transcript, event == "UserPromptSubmit")
 	var lines []string
 	// A failure is already recorded; the agent simply works without the hint.
 	switch event {
@@ -162,6 +201,13 @@ func (s *Session) hook(event string, raw []byte) any {
 const guide = "Shared memory of Claude Code and Codex for this project. Search it before investigating a problem or making a decision that earlier sessions may have covered. Save a note when you learn something that will matter in later sessions. " + notice
 
 type object = map[string]any
+
+func (s *Session) guide() string {
+	if s.writer {
+		return "Shared memory of Claude Code and Codex for this project. Search it before investigating a problem or making a decision that earlier sessions may have covered. A separate agent saves the notes after the session. " + notice
+	}
+	return guide
+}
 
 func text(description string, limit int) object {
 	return object{"type": "string", "description": description, "maxLength": limit}
@@ -216,10 +262,15 @@ func (s *Session) rpc(raw []byte) any {
 		if !slices.Contains([]string{"2025-03-26", "2025-06-18", "2025-11-25"}, p.ProtocolVersion) {
 			p.ProtocolVersion = "2025-06-18"
 		}
-		return answer("result", object{"protocolVersion": p.ProtocolVersion, "capabilities": object{"tools": object{}}, "serverInfo": object{"name": "agentproxy-memory", "version": "1"}, "instructions": guide})
+		return answer("result", object{"protocolVersion": p.ProtocolVersion, "capabilities": object{"tools": object{}}, "serverInfo": object{"name": "agentproxy-memory", "version": "1"}, "instructions": s.guide()})
 	case "ping":
 		return answer("result", object{})
 	case "tools/list":
+		if s.writer {
+			save := maps.Clone(tools[0])
+			save["description"] = "Save one note for later sessions of this project. A separate agent writes the notes after this session, so call this only when the user asks to remember something. Never save secrets: a note with a secret is refused."
+			return answer("result", object{"tools": append([]object{save}, tools[1:]...)})
+		}
 		return answer("result", object{"tools": tools})
 	case "tools/call":
 		var p struct {
@@ -257,6 +308,9 @@ func (s *Session) call(name string, raw json.RawMessage) (any, error) {
 		if e != nil {
 			return nil, e
 		}
+		s.mu.Lock()
+		s.saved = append(s.saved, n.Title)
+		s.mu.Unlock()
 		return object{"id": n.ID, "saved": true}, nil
 	case "memory_search":
 		var in struct {

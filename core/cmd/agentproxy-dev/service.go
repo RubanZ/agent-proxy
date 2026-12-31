@@ -38,6 +38,7 @@ type Lease struct {
 	broker         *engine.Broker
 	heartbeat      time.Time
 	addons         *addon.Launch
+	memory         *memory.Session
 }
 
 // launchReply adds the add-ons without their keys. /status never includes them.
@@ -70,6 +71,9 @@ func (s *Service) closeLease(id string) {
 		if l.addons != nil {
 			s.addons().Release(l.addons)
 		}
+		if l.memory != nil {
+			go l.memory.Finish()
+		}
 		delete(s.leases, id)
 	}
 }
@@ -95,6 +99,7 @@ func serve(dir string) error {
 		return e
 	}
 	defer platform.CleanupIPC(dir)
+	s.memory() // sessions may wait for the separate agent since the last start
 	server := &http.Server{Handler: http.HandlerFunc(s.handle), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
 	done := make(chan os.Signal, 1)
 	signal.Notify(done, os.Interrupt, syscall.SIGTERM)
@@ -271,12 +276,13 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Reading keys may wait for the system storage, so it happens outside the lock.
-		launch := s.addons().Launch(a.ID, req.Project, s.memoryAddon(a.ID, req.Memory)...)
+		builtins, session := s.memoryAddon(a.ID, req.Memory)
+		launch := s.addons().Launch(a.ID, req.Project, builtins...)
 		if launch != nil {
 			b.SetAddonHandler(launch.Handler)
 			s.mu.Lock()
 			if s.leases[id] == l {
-				l.addons = launch
+				l.addons, l.memory = launch, session
 			} else {
 				defer s.addons().Release(launch)
 			}

@@ -128,3 +128,14 @@ func BenchmarkFind(b *testing.B) {
 		Find(text)
 	}
 }
+
+func TestMaskHidesEverySecret(t *testing.T) {
+	text := "до password=Tr0ub4dor и " + j("https://ivan:", "Tr0ub4dor2@proxy.example.org/") + " после"
+	got := Mask(text)
+	if strings.Contains(got, "Tr0ub4dor") || !strings.HasPrefix(got, "до [скрыто: пароль] и [скрыто: ") || !strings.HasSuffix(got, " после") {
+		t.Fatal(got)
+	}
+	if clean := "обычный текст"; Mask(clean) != clean {
+		t.Fatal("ordinary text changed")
+	}
+}

@@ -34,6 +34,13 @@ const memoryHelp = `Память — общие заметки Claude Code и Co
                                     текст заметки — из stdin
   memory remove <ID>                стереть текст заметки навсегда
 
+  memory writer on --agent claude|codex --sessions own|all [--model <модель>] [--limit <число>] [--store <имя>]
+                                    заметки пишет отдельный агент после сессии;
+                                    --limit — запусков в день, по умолчанию 30.
+                                    Без --sessions — рассказать, куда уйдёт переписка
+  memory writer off [--store <имя>] заметки пишет рабочий агент
+  memory writer reset --store <имя> вернуть хранилище к общим настройкам
+
 list, search и add работают с проектом текущей папки. Другой проект — --project <папка>,
 всё хранилище — --store <имя> (для list и search). Вывод — JSON.
 Включение действует со следующего запуска агента, выключение — сразу.`
@@ -41,17 +48,18 @@ list, search и add работают с проектом текущей папк
 const memoryVersion = 1
 
 type memoryRequest struct {
-	Action  string         `json:"action"`
-	Store   string         `json:"store,omitempty"`
-	Folder  string         `json:"folder,omitempty"`
-	Project memory.Project `json:"project"`
-	ID      string         `json:"id,omitempty"`
-	Query   string         `json:"query,omitempty"`
-	Note    memory.Note    `json:"note"`
-	Limit   int            `json:"limit,omitempty"`
-	Offset  int            `json:"offset,omitempty"`
-	All     bool           `json:"all,omitempty"`
-	Force   bool           `json:"force,omitempty"`
+	Action  string                 `json:"action"`
+	Store   string                 `json:"store,omitempty"`
+	Folder  string                 `json:"folder,omitempty"`
+	Project memory.Project         `json:"project"`
+	ID      string                 `json:"id,omitempty"`
+	Query   string                 `json:"query,omitempty"`
+	Note    memory.Note            `json:"note"`
+	Limit   int                    `json:"limit,omitempty"`
+	Offset  int                    `json:"offset,omitempty"`
+	All     bool                   `json:"all,omitempty"`
+	Force   bool                   `json:"force,omitempty"`
+	Writer  *memory.WriterSettings `json:"writer,omitempty"`
 }
 type memoryStatus struct {
 	memory.Status
@@ -63,25 +71,26 @@ func (s *Service) memory() *memory.Manager {
 	s.memoryOnce.Do(func() {
 		s.memoryStore = memory.Open(s.store.Directory())
 		s.memoryStore.Report = func(text string) { s.addons().Report(addon.MemoryID, text) }
+		s.memoryStore.StartWriter(s.runWriter)
 	})
 	return s.memoryStore
 }
 
 // memoryAddon connects memory to a launch as a built-in add-on.
-func (s *Service) memoryAddon(agent string, p *memory.Project) []addon.Builtin {
+func (s *Service) memoryAddon(agent string, p *memory.Project) ([]addon.Builtin, *memory.Session) {
 	if p == nil || agent != "claude" && agent != "codex" {
-		return nil
+		return nil, nil
 	}
 	b := addon.Builtin{ID: addon.MemoryID, Hooks: []string{"SessionStart", "UserPromptSubmit"}}
 	session, e := s.memory().Session(agent, *p)
 	if e != nil {
 		b.Failure = e.Error()
 	} else if session == nil {
-		return nil
+		return nil, nil
 	} else {
 		b.Handler = session
 	}
-	return []addon.Builtin{b}
+	return []addon.Builtin{b}, session
 }
 
 func (s *Service) handleMemory(w http.ResponseWriter, r *http.Request) {
@@ -109,6 +118,8 @@ func (s *Service) handleMemory(w http.ResponseWriter, r *http.Request) {
 		e = m.Bind(req.Folder, req.Store)
 	case "folder-unbind":
 		e = m.Unbind(req.Folder)
+	case "writer-on", "writer-off", "writer-reset":
+		e = m.SetWriter(req.Store, req.Writer)
 	case "list":
 		out, e = m.List(ctx, req.Store, req.Project, req.All, min(max(req.Limit, 1), 500), max(req.Offset, 0))
 	case "search":
@@ -127,7 +138,7 @@ func (s *Service) handleMemory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch req.Action {
-	case "status", "enable", "disable", "store-add", "store-default", "store-remove", "folder-bind", "folder-unbind":
+	case "status", "enable", "disable", "store-add", "store-default", "store-remove", "folder-bind", "folder-unbind", "writer-on", "writer-off", "writer-reset":
 		out = memoryStatus{m.Status(ctx), append([]addon.Failure{}, s.addons().Failures(addon.MemoryID)...)}
 	}
 	writeJSON(w, out)
@@ -140,13 +151,14 @@ func memoryCommand(dir string, args []string, in io.Reader, out io.Writer) error
 	}
 	req := memoryRequest{Action: args[0]}
 	args = args[1:]
-	if (req.Action == "store" || req.Action == "folder") && len(args) > 0 {
+	if (req.Action == "store" || req.Action == "folder" || req.Action == "writer") && len(args) > 0 {
 		req.Action += "-" + args[0]
 		args = args[1:]
 	}
 	scope := []string{"--project", "--store"}
 	allowed := map[string][]string{"list": append(scope, "--limit", "--offset"), "search": append(scope, "--limit"),
-		"add": append(scope, "--title", "--keywords", "--replaces"), "show": {"--store"}, "remove": {"--store"}}[req.Action]
+		"add": append(scope, "--title", "--keywords", "--replaces"), "show": {"--store"}, "remove": {"--store"},
+		"writer-on": {"--store", "--agent", "--model", "--limit", "--sessions"}, "writer-off": {"--store"}, "writer-reset": {"--store"}}[req.Action]
 	var plain []string
 	for _, a := range args { // switches without a value
 		switch {
@@ -168,7 +180,7 @@ func memoryCommand(dir string, args []string, in io.Reader, out io.Writer) error
 		}
 		return ""
 	}
-	want := map[string]int{"status": 0, "enable": 0, "disable": 0, "store-add": 1, "store-default": 1, "store-remove": 1, "folder-bind": 2, "folder-unbind": 1, "list": 0, "search": 1, "show": 1, "add": 0, "remove": 1}
+	want := map[string]int{"status": 0, "enable": 0, "disable": 0, "store-add": 1, "store-default": 1, "store-remove": 1, "folder-bind": 2, "folder-unbind": 1, "list": 0, "search": 1, "show": 1, "add": 0, "remove": 1, "writer-on": 0, "writer-off": 0, "writer-reset": 0}
 	if n, ok := want[req.Action]; !ok || n != len(rest) {
 		return errors.New("неверная команда; выполните memory help")
 	}
@@ -184,12 +196,24 @@ func memoryCommand(dir string, args []string, in io.Reader, out io.Writer) error
 		return n, nil
 	}
 	var e2 error
-	req.Limit, e = number("--limit", 50)
+	usual := 50
+	if req.Action == "writer-on" {
+		usual = 30
+	}
+	req.Limit, e = number("--limit", usual)
 	req.Offset, e2 = number("--offset", 0)
 	if e = errors.Join(e, e2); e != nil {
 		return e
 	}
 	switch req.Action {
+	case "writer-on", "writer-off":
+		if req.Writer, e = writerFlags(req.Action, last, req.Limit); e != nil {
+			return e
+		}
+	case "writer-reset":
+		if req.Store == "" {
+			return errors.New("укажите хранилище: --store <имя>")
+		}
 	case "store-add", "store-default", "store-remove":
 		req.Store = rest[0]
 	case "folder-bind", "folder-unbind":

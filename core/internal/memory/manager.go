@@ -23,10 +23,12 @@ type storeEntry struct {
 	File string `json:"file"`
 }
 type settings struct {
-	Enabled bool              `json:"enabled"`
-	Default string            `json:"default"`
-	Stores  []storeEntry      `json:"stores"`
-	Folders map[string]string `json:"folders"` // folder → store name
+	Enabled bool                      `json:"enabled"`
+	Default string                    `json:"default"`
+	Stores  []storeEntry              `json:"stores"`
+	Folders map[string]string         `json:"folders"` // folder → store name
+	Writer  WriterSettings            `json:"writer"`
+	Writers map[string]WriterSettings `json:"writers,omitempty"` // by store name
 }
 type Manager struct {
 	Report  func(string) // optional
@@ -35,6 +37,7 @@ type Manager struct {
 	cfg     settings
 	damaged error
 	opened  map[string]*slot
+	writer  writer
 }
 
 // slot has its own lock: a store that is slow to open must not delay the others.
@@ -53,18 +56,20 @@ func (s *slot) close() {
 }
 
 type StoreStatus struct {
-	Name    string   `json:"name"`
-	Path    string   `json:"path"`
-	Default bool     `json:"default"`
-	Folders []string `json:"folders"`
-	Notes   int      `json:"notes"`
-	Bytes   int64    `json:"bytes"`
-	Error   string   `json:"error,omitempty"`
+	Name    string          `json:"name"`
+	Path    string          `json:"path"`
+	Default bool            `json:"default"`
+	Folders []string        `json:"folders"`
+	Notes   int             `json:"notes"`
+	Bytes   int64           `json:"bytes"`
+	Error   string          `json:"error,omitempty"`
+	Writer  *WriterSettings `json:"writer,omitempty"` // only its own
 }
 type Status struct {
 	Enabled bool          `json:"enabled"`
 	Stores  []StoreStatus `json:"stores"`
 	Error   string        `json:"error,omitempty"`
+	Writer  WriterStatus  `json:"writer"`
 }
 
 // Open reads the settings of <data>/memory and creates nothing.
@@ -74,9 +79,13 @@ func Open(data string) *Manager {
 	if e == nil && json.Unmarshal(raw, &m.cfg) != nil || e != nil && !os.IsNotExist(e) {
 		m.cfg, m.damaged = settings{}, errors.New("настройки памяти повреждены: "+filepath.Join(m.dir, "config.json"))
 	}
+	if raw, e = os.ReadFile(m.writerFile()); e == nil && json.Unmarshal(raw, &m.writer) != nil {
+		m.writer = writer{} // only the queue and today's count are lost
+	}
 	return m
 }
 func (m *Manager) Close() {
+	m.stopWriter()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, s := range m.opened {
@@ -98,6 +107,13 @@ func (m *Manager) report(e error) {
 
 // change saves edited settings atomically or keeps the old ones.
 func (m *Manager) change(edit func(*settings) error) error {
+	e := m.edit(edit)
+	if e == nil {
+		m.recheckWriter()
+	}
+	return e
+}
+func (m *Manager) edit(edit func(*settings) error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.damaged != nil {
@@ -109,22 +125,17 @@ func (m *Manager) change(edit func(*settings) error) error {
 	for k, v := range m.cfg.Folders {
 		next.Folders[k] = v
 	}
+	next.Writers = map[string]WriterSettings{}
+	for k, v := range m.cfg.Writers {
+		next.Writers[k] = v
+	}
 	if e := os.MkdirAll(filepath.Join(m.dir, "stores"), 0700); e != nil {
 		return e
 	}
 	if e := edit(&next); e != nil {
 		return e
 	}
-	raw, _ := json.MarshalIndent(next, "", "  ")
-	f, e := os.CreateTemp(m.dir, ".new-") // created with 0600
-	if e != nil {
-		return e
-	}
-	defer os.Remove(f.Name())
-	_, e = f.Write(raw)
-	if e = errors.Join(e, f.Sync(), f.Close()); e == nil {
-		e = os.Rename(f.Name(), filepath.Join(m.dir, "config.json"))
-	}
+	e := writeFile(filepath.Join(m.dir, "config.json"), next)
 	if e == nil {
 		m.cfg = next
 	}
@@ -221,6 +232,7 @@ func (m *Manager) RemoveStore(name string, force bool) error {
 				return fmt.Errorf("к хранилищу привязана папка %s: сначала отвяжите её", folder)
 			}
 		}
+		delete(s.Writers, entry.Name)
 		s.Stores = slices.DeleteFunc(s.Stores, func(o storeEntry) bool { return o.File == entry.File })
 		return nil
 	})
@@ -343,8 +355,9 @@ func (m *Manager) use(file string, f func(*database) error) error {
 	return e
 }
 func (m *Manager) Status(ctx context.Context) Status {
+	writer := m.WriterStatus()
 	m.mu.Lock()
-	cfg, out := m.cfg, Status{Enabled: m.cfg.Enabled, Stores: []StoreStatus{}}
+	cfg, out := m.cfg, Status{Writer: writer, Enabled: m.cfg.Enabled, Stores: []StoreStatus{}}
 	if m.damaged != nil {
 		out.Error = m.damaged.Error()
 	}
@@ -357,6 +370,9 @@ func (m *Manager) Status(ctx context.Context) Status {
 			}
 		}
 		slices.Sort(s.Folders)
+		if w, own := cfg.Writers[entry.Name]; own {
+			s.Writer = &w
+		}
 		if info, e := os.Stat(s.Path); e == nil {
 			s.Bytes = info.Size()
 		}

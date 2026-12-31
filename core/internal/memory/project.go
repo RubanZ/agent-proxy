@@ -18,6 +18,8 @@ type Project struct {
 	Key    string `json:"key"`            // repository address or folder:<path>
 	Folder string `json:"folder"`         // selects the store
 	Root   string `json:"root,omitempty"` // main working copy of a worktree
+	// Custom means that the session itself chose a provider address or a profile.
+	Custom bool `json:"custom,omitempty"`
 }
 
 func git(ctx context.Context, dir string, args ...string) (string, error) {
