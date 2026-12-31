@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"agentproxy.dev/core/internal/secrets"
 	"modernc.org/sqlite"
 )
 
@@ -73,7 +74,31 @@ func (n *Note) check() error {
 	case len([]rune(n.Text)) > maxText:
 		return fmt.Errorf("текст длиннее %d знаков", maxText)
 	}
-	return nil
+	return n.secrets()
+}
+
+// secrets names what was found and where, but never the value.
+func (n *Note) secrets() error {
+	var fields, kinds []string
+	for _, f := range []struct {
+		name  string
+		texts []string
+	}{{"заголовке", []string{n.Title}}, {"тексте", []string{n.Text}}, {"ключевых словах", n.Keywords}} {
+		for _, text := range f.texts {
+			for _, found := range secrets.Find(text) {
+				if !slices.Contains(fields, f.name) {
+					fields = append(fields, f.name)
+				}
+				if !slices.Contains(kinds, found.Kind) {
+					kinds = append(kinds, found.Kind)
+				}
+			}
+		}
+	}
+	if len(kinds) == 0 {
+		return nil
+	}
+	return fmt.Errorf("заметка не сохранена: в %s найден секрет: %s. Уберите значение и напишите, где оно хранится", strings.Join(fields, ", "), strings.Join(kinds, ", "))
 }
 
 // migrations[i] moves a store from version i to i+1. Never edit a released one.
@@ -271,7 +296,11 @@ func insert(ctx context.Context, tx *sql.Tx, n *Note) error {
 	return index(ctx, tx, seq, *n)
 }
 
+// add is the only way into a store, so the checks are here.
 func (d *database) add(ctx context.Context, n *Note) error {
+	if e := n.check(); e != nil {
+		return e
+	}
 	return d.write(ctx, func(tx *sql.Tx) error {
 		var old int64
 		if n.Supersedes != "" {

@@ -68,6 +68,10 @@ func TestMemoryCommands(t *testing.T) {
 	expect(cli("list", "--store", "work"), "Рабочий вебхук")
 	expect(cli("list", "--project", client, "--limit", "1"), "Рабочий вебхук")
 	expect(cli("show", note.ID), "Текст заметки")
+	secret := "Tr0ub4dor" // invented
+	if got := cli("add", "--title", "Пароль: "+secret); !strings.Contains(got, "error:") || !strings.Contains(got, "в заголовке найден секрет: пароль") || strings.Contains(got+cli("status")+cli("list", "--all"), secret) {
+		t.Errorf("a note with a secret: %s", got)
+	}
 	expect(cli("remove", note.ID), `"ok":true`)
 	if got := cli("list"); got != "[]\n" {
 		t.Errorf("list after removal %s", got)

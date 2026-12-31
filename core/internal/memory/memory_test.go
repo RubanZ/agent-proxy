@@ -555,3 +555,74 @@ func fill(t testing.TB, m *Manager, p Project, count int) {
 		t.Fatal(e)
 	}
 }
+
+// A refused secret must not reach the files of the store, the log or the answer.
+func TestSecretsAreRefused(t *testing.T) {
+	m, p := manager(t), project("shop")
+	var log strings.Builder
+	m.Report = func(s string) { log.WriteString(s) }
+	agent, e := m.Session("claude", p)
+	ok(t, e)
+	add(t, m, p, Note{Title: "Пароль базы лежит в Keychain", Text: "Имя записи — shop-db."})
+	value := "gh" + "p_" + "k3Vq9ZtB7xLm2RwYc8NfHd5PsJ4gTa6UeQ1o" // invented
+	answers := ""
+	for field, body := range map[string]string{
+		"в заголовке":         `{"title":"Токен ` + value + `","text":"Подробности","keywords":[]}`,
+		"в тексте":            `{"title":"Токен","text":"Он такой:\n` + value + `","keywords":[]}`,
+		"в ключевых словах":   `{"title":"Токен","text":"Подробности","keywords":["токен","` + value + `"]}`,
+		"в тексте ":           `{"title":"Токен","text":"` + value[:9] + "\u200b" + value[9:] + `","keywords":[]}`,
+		"в заголовке, тексте": `{"title":"` + value + `","text":"` + value + `","keywords":[]}`,
+	} {
+		got := rpc(agent, tool("save", body))
+		answers += got
+		if !strings.Contains(got, `"isError":true`) || !strings.Contains(got, strings.TrimSpace(field)) || !strings.Contains(got, "github-pat") {
+			t.Errorf("%s: %s", field, got)
+		}
+	}
+	_, e = m.Add(ctx, "", p, Note{Title: "x", Text: value, Agent: "user"})
+	if e == nil {
+		t.Fatal("the CLI saved a secret")
+	}
+	status, _ := json.Marshal(m.Status(ctx))
+	for place, text := range map[string]string{"answers": answers + e.Error(), "log": log.String(), "status": string(status)} {
+		if strings.Contains(text, value[4:]) {
+			t.Errorf("%s: the secret is shown: %s", place, text)
+		}
+	}
+	if log.Len() > 0 {
+		t.Errorf("a refusal is not a failure of memory: %s", log.String())
+	}
+	files := 0
+	ok(t, filepath.WalkDir(m.dir, func(path string, d os.DirEntry, e error) error {
+		if e != nil || d.IsDir() {
+			return e
+		}
+		files++
+		raw, e := os.ReadFile(path)
+		if e == nil && strings.Contains(strings.ToLower(string(raw)), strings.ToLower(value[4:20])) {
+			t.Errorf("%s holds the secret", filepath.Base(path))
+		}
+		return e
+	}))
+	if notes, _ := m.List(ctx, "", p, true, 10, 0); len(notes) != 1 || files < 3 {
+		t.Errorf("notes %d, files %d", len(notes), files)
+	}
+}
+
+// Measurements for the pull request: go test -run xxx -bench Save ./internal/memory
+func BenchmarkSave(b *testing.B) {
+	for name, text := range map[string]string{"short": strings.Repeat("Обработчик не сверяет event_id. ", 10), "longest": strings.Repeat("Обработчик auth сверяет token и api key в session.go. ", 145)} {
+		b.Run(name, func(b *testing.B) {
+			m := Open(b.TempDir())
+			defer m.Close()
+			if e := m.Enable(); e != nil {
+				b.Fatal(e)
+			}
+			for b.Loop() {
+				if _, e := m.Add(ctx, "", project("a"), Note{Title: "Повторный вебхук создаёт второй заказ", Text: text, Keywords: []string{"вебхук", "webhook"}, Agent: "claude"}); e != nil {
+					b.Fatal(e)
+				}
+			}
+		})
+	}
+}
