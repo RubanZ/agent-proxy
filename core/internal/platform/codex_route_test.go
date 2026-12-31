@@ -30,9 +30,9 @@ func buildCodexExecutable(t *testing.T, source string) string {
 	if runtime.GOOS == "windows" {
 		path += ".exe"
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "build", "-o", path, "./testdata/"+source)
+	// No deadline of its own: with an empty build cache on a busy machine this also
+	// compiles the standard library. The limit of the whole test run still applies.
+	cmd := exec.Command("go", "build", "-o", path, "./testdata/"+source)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build owned test double: %v\n%s", err, output)
 	}
