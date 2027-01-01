@@ -5,7 +5,6 @@ package git
 import (
 	"bufio"
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -114,8 +113,27 @@ func (r Repo) Run(ctx context.Context, input io.Reader, args ...string) (string,
 // it has. The push is surely refused only if Git reports an answer for this branch. After any
 // other failure the commit may have been accepted.
 func (r Repo) Push(ctx context.Context, server, commit, branch string) (refused bool, e error) {
+	return r.push(ctx, server, commit, branch)
+}
+
+// MayPush asks whether the server lets this user write. Git connects as for a push, but sends
+// neither the commit nor a request to change the branch.
+func (r Repo) MayPush(ctx context.Context, server, commit, branch string) error {
+	refused, e := r.push(ctx, server, commit, branch, "--dry-run")
+	if e == nil || refused { // refused: a colleague was first, so the server has let us in
+		return nil
+	}
+	// Servers explain this in different words, so reading is tried: it needs the other right.
+	if _, unread := r.Run(ctx, nil, "ls-remote", "-q", server, "refs/heads/"+branch); unread == nil {
+		return fmt.Errorf("нет права записи в репозиторий: %w", e)
+	}
+	return e
+}
+
+func (r Repo) push(ctx context.Context, server, commit, branch string, more ...string) (refused bool, e error) {
 	target := commit + ":refs/heads/" + branch
-	out, e := r.Run(ctx, nil, "push", "-q", "--porcelain", "--no-verify", "--no-signed", "--no-follow-tags", "--no-recurse-submodules", server, target)
+	args := append([]string{"push", "-q", "--porcelain", "--no-verify", "--no-signed", "--no-follow-tags", "--no-recurse-submodules"}, more...)
+	out, e := r.Run(ctx, nil, append(args, server, target)...)
 	if e == nil {
 		return false, nil
 	}
@@ -183,7 +201,7 @@ const askSSH = `!f() { c=${GIT_SSH_COMMAND:-$(git config core.sshCommand)}; if t
 
 // SSHTarget tells where the ssh of the user goes for this address: a name from its settings,
 // often one per account, stands for a server with its port and user. It asks the command
-// that Git runs, and fails if this is not OpenSSH.
+// that Git runs, and fails if this is not OpenSSH, which always names all three.
 func (r Repo) SSHTarget(ctx context.Context, user, host, port string) (string, string, string, error) {
 	args := []string{"agentproxy-ssh"}
 	if port != "" {
@@ -200,14 +218,19 @@ func (r Repo) SSHTarget(ctx context.Context, user, host, port string) (string, s
 	if e != nil {
 		return "", "", "", e
 	}
-	found := map[string]string{"user": user, "hostname": host, "port": port}
+	found := map[string]string{"user": "", "hostname": "", "port": ""}
 	for _, line := range strings.Split(out, "\n") {
 		key, value, _ := strings.Cut(strings.TrimSpace(line), " ")
 		if _, known := found[key]; known {
 			found[key] = value
 		}
 	}
-	return found["user"], strings.ToLower(found["hostname"]), cmp.Or(found["port"], "22"), nil
+	for key, value := range found {
+		if value == "" {
+			return "", "", "", errors.New("ssh не сообщил " + key)
+		}
+	}
+	return found["user"], strings.ToLower(found["hostname"]), found["port"], nil
 }
 
 // Init creates the repository.
