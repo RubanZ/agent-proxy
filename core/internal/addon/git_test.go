@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"agentproxy.dev/core/internal/git"
 )
 
 type repo struct {
@@ -116,17 +118,17 @@ func TestFetchRejectsEscapingSymlinks(t *testing.T) {
 
 func TestSourceValidation(t *testing.T) {
 	for _, bad := range []string{"", "--upload-pack=x", "ext::sh -c x", "http://example.org/x", "git://example.org/x", "https://user:secret@example.org/x", "https://token@example.org/x", "relative/path", "https://example.org/x\nfoo", "-x@host:path", "ssh://-oProxyCommand=x/y"} {
-		if _, e := protocol(bad); e == nil {
+		if _, e := git.Protocol(bad); e == nil {
 			t.Errorf("accepted %q", bad)
 		}
 	}
 	for _, good := range []string{"https://github.com/a/b", "git@github.com:a/b.git", "ssh://git@example.org/a/b"} {
-		if _, e := protocol(good); e != nil {
+		if _, e := git.Protocol(good); e != nil {
 			t.Errorf("%q: %v", good, e)
 		}
 	}
 	for _, bad := range []string{"-x", "a:b", "+a", "a b", "a..b", "a\n"} {
-		if validRef(bad) {
+		if git.ValidRef(bad) {
 			t.Errorf("accepted ref %q", bad)
 		}
 	}
