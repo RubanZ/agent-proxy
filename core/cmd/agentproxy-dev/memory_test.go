@@ -103,6 +103,16 @@ func TestMemoryBetweenSyntheticAgents(t *testing.T) {
 	}
 }
 
+// Without Sandbox the guarded subtests are left out silently; CI must not pass that way.
+func TestGuardedSubtestsRunInCI(t *testing.T) {
+	if runtime.GOOS != "darwin" || os.Getenv("CI") == "" {
+		t.Skip("only for CI on macOS")
+	}
+	if e := platform.GuardAvailable(); e != nil {
+		t.Fatal(e)
+	}
+}
+
 func memoryBetweenAgents(t *testing.T, mode string) {
 	b := newAddonBench(t, mode)
 	cli := func(args ...string) string { return memoryCLI(t, b.dir, "", args...) }

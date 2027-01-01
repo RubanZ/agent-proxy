@@ -22,6 +22,8 @@ static class ProfileAndAgentSmoke
             config["agents"]!.AsArray()[0]!["mode"]="api";
             await core.Call(["config","set"],config.ToJsonString());
             await window.SmokeRefresh();window.SmokeAgent(config["agents"]!.AsArray()[0]!["id"]!.ToString());window.SmokePage(1);
+            // A refresh started by the overview drops clicks and redraws this page when it ends.
+            await Wait(()=>!window.SmokeBusy);
             var combos=window.GetVisualDescendants().OfType<ComboBox>().Skip(1).ToArray();
             TextBox[] Paths()=>window.GetVisualDescendants().OfType<TextBox>().Where(x=>x.PlaceholderText=="Абсолютный путь к исходному CLI").ToArray();
             var paths=Paths();
@@ -125,6 +127,7 @@ static class ProfileAndAgentSmoke
             // different window edited config while this page was idle.
             await core.Call(["config","set"],persisted["config"]!.ToJsonString());
             window.SmokePage(2);
+            await Wait(()=>!window.SmokeBusy);
             Find("Добавить профиль").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Wait(()=>window.OwnedWindows.OfType<ProxyEditor>().Any());
             var actual=window.OwnedWindows.OfType<ProxyEditor>().Single();

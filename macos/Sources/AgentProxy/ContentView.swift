@@ -16,6 +16,7 @@ struct ContentView: View {
                     navigationLabel("Агенты", "terminal").tag("agents")
                     navigationLabel("Прокси", "network").tag("proxies")
                     navigationLabel("Дополнения", "puzzlepiece.extension").tag("addons")
+                    navigationLabel("Память", "note.text").tag("memory")
                     navigationLabel("Токены", "chart.bar.xaxis").tag("usage")
                     navigationLabel("Защита", "lock.shield").tag("protection")
                     navigationLabel("Быстрый запуск", "play").tag("quick")
@@ -29,8 +30,8 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 if let error = model.error { message(error, symbol: "exclamationmark.triangle.fill", color: .orange) { model.error = nil } }
                 if let notice = model.notice { message(notice, symbol: "checkmark.circle.fill", color: accent) { model.notice = nil } }
-                // Списку и форме дополнений нужна вся высота, прокрутка у них своя.
-                if model.selection == "addons" { AddonsView() } else {
+                // Спискам и формам этих разделов нужна вся высота, прокрутка у них своя.
+                if model.selection == "addons" { AddonsView() } else if model.selection == "memory" { MemoryView() } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 24) {
                         switch model.selection {
@@ -118,6 +119,7 @@ struct OverviewView: View {
         }
         HStack {
             Button("Дополнения", systemImage: "puzzlepiece.extension") { model.openAddons() }
+            Button("Память", systemImage: "note.text") { model.selection = "memory" }
             Button("Быстрый запуск", systemImage: "terminal") { model.selection = "quick" }
         }
         Text("Текущие сессии").font(.headline)

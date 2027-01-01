@@ -29,6 +29,8 @@ final class AppModel: ObservableObject {
     @Published var addonOpen: String?
     @Published var addonDraft = AddonDraft()
     var addonLoads = 0
+    @Published var memory = MemoryState()
+    var memoryLoads = 0, memoryNoteLoads = 0
     let bridge: CLIBridge
     private var polling: Task<Void, Never>?
     init(bridge: CLIBridge = .bundled()) {
@@ -143,6 +145,7 @@ final class AppModel: ObservableObject {
         try await self.fetch()
         try await self.discoverAgents()
         await self.loadAddons()
+        await self.loadMemory(); await self.loadMemoryNotes()
     } }
     // Explicit, read-only recovery. Restarting a core never establishes whether
     // an operation committed: only its durable receipt can confirm that.
