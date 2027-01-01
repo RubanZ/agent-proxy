@@ -108,7 +108,7 @@ func (s *Session) use(limit time.Duration, f func(context.Context, *database) er
 var errOff = errors.New("память выключена")
 
 // read asks the store of the session and the team stores where its project is allowed now.
-func (s *Session) read(wait time.Duration, limit int, order func(a, b Note) int, ask func(context.Context, *database) ([]Note, error)) ([]Note, error) {
+func (s *Session) read(wait time.Duration, limit int, all bool, order func(a, b Note) int, ask func(context.Context, *database) ([]Note, error)) ([]Note, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
 	cfg := s.manager.snapshot()
@@ -119,7 +119,7 @@ func (s *Session) read(wait time.Duration, limit int, order func(a, b Note) int,
 	for _, t := range cfg.teamsOf(s.project.Key) {
 		stores = append(stores, t.storeEntry)
 	}
-	return s.manager.gather(ctx, stores, limit, order, ask)
+	return s.manager.gather(ctx, stores, limit, all, order, ask)
 }
 
 // ServeHTTP answers .../mcp/<id>/memory and .../builtin/<id>/<event>. The add-on
@@ -184,7 +184,7 @@ func (s *Session) hook(event string, raw []byte) any {
 	// A failure is already recorded; the agent simply works without the hint.
 	switch event {
 	case "SessionStart":
-		notes, e := s.read(hookLimit, startList, byDate, func(ctx context.Context, d *database) ([]Note, error) {
+		notes, e := s.read(hookLimit, startList, false, byDate, func(ctx context.Context, d *database) ([]Note, error) {
 			return d.list(ctx, s.project.Key, false, startList, 0)
 		})
 		if e != nil {
@@ -200,7 +200,7 @@ func (s *Session) hook(event string, raw []byte) any {
 			lines = append([]string{"AgentProxy memory: latest notes of this project. " + noticeFor(notes) + " Read one with memory_open, find others with memory_search."}, lines...)
 		}
 	case "UserPromptSubmit":
-		notes, e := s.read(hookLimit, hintList, byScore, func(ctx context.Context, d *database) ([]Note, error) {
+		notes, e := s.read(hookLimit, hintList, false, byScore, func(ctx context.Context, d *database) ([]Note, error) {
 			return d.search(ctx, s.project.Key, clip(in.Prompt, maxText), hintList, true)
 		})
 		if e != nil {
@@ -355,7 +355,7 @@ func (s *Session) call(name string, raw json.RawMessage) (any, error) {
 			key = ""
 		}
 		in.Limit = min(in.Limit, pageLimit)
-		notes, e := s.read(callLimit, in.Limit, byScore, func(ctx context.Context, d *database) ([]Note, error) {
+		notes, e := s.read(callLimit, in.Limit, false, byScore, func(ctx context.Context, d *database) ([]Note, error) {
 			return d.search(ctx, key, clip(in.Query, 1000), in.Limit, false)
 		})
 		if e != nil {
@@ -378,22 +378,30 @@ func (s *Session) call(name string, raw json.RawMessage) (any, error) {
 		if json.Unmarshal(raw, &in) != nil || in.ID == "" {
 			return nil, invalid
 		}
-		gone := false
-		notes, e := s.read(callLimit, 1, func(a, b Note) int { return 0 }, func(ctx context.Context, d *database) ([]Note, error) {
+		// The same copy that a search shows: an existing one, and of this project if there are several.
+		rank := func(n Note) int {
+			switch {
+			case n.Deleted != "":
+				return 2
+			case n.Project != s.project.Key:
+				return 1
+			}
+			return 0
+		}
+		notes, e := s.read(callLimit, 1, true, func(a, b Note) int { return rank(a) - rank(b) }, func(ctx context.Context, d *database) ([]Note, error) {
 			n, _, e := d.get(ctx, d.sql, in.ID)
 			if e == errNoNote {
 				return []Note{}, nil
 			}
 			return []Note{n}, e
 		})
-		notes = slices.DeleteFunc(notes, func(n Note) bool { gone = gone || n.Deleted != ""; return n.Deleted != "" })
 		switch {
 		case e != nil:
 			return nil, e
-		case gone:
-			return nil, errors.New("заметка удалена")
 		case len(notes) == 0:
 			return nil, errNoNote
+		case notes[0].Deleted != "":
+			return nil, errors.New("заметка удалена")
 		}
 		return object{"notice": noticeFor(notes), "note": notes[0]}, nil
 	}

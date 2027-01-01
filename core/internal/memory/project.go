@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -111,6 +112,41 @@ func Identify(ctx context.Context, dir string) (Project, error) {
 
 var scp = regexp.MustCompile(`^(?:[^@/\\:]+@)?([A-Za-z0-9._-]{2,}):(.+)$`)
 
+// sshHost resolves a name from the user's SSH settings, often one per account.
+func sshHost(ctx context.Context, host string) string {
+	c := exec.CommandContext(ctx, "ssh", "-G", "--", host)
+	c.WaitDelay = 100 * time.Millisecond
+	out, _ := c.Output()
+	for _, line := range strings.Split(string(out), "\n") {
+		if real, ok := strings.CutPrefix(strings.TrimSpace(line), "hostname "); ok {
+			host = real
+		}
+	}
+	return host
+}
+
+// sameRepository tells whether two addresses lead to one repository. SSH and HTTPS have their
+// own ports, but another port of HTTPS is another server.
+func sameRepository(ctx context.Context, a, b string) bool {
+	if a == b {
+		return true
+	}
+	one, e := url.Parse(a)
+	two, e2 := url.Parse(b)
+	if e == nil && e2 == nil && one.Scheme == "https" && two.Scheme == "https" && !strings.EqualFold(one.Host, two.Host) {
+		return false
+	}
+	keys := func(address string) []string {
+		out := []string{repository(ctx, address)}
+		if host, path, ssh := locate(ctx, address); ssh { // a name such as github.com-work
+			out = append(out, repository(ctx, "ssh://"+sshHost(ctx, host)+"/"+path))
+		}
+		return out
+	}
+	others := keys(b)
+	return slices.ContainsFunc(keys(a), func(key string) bool { return key != "" && slices.Contains(others, key) })
+}
+
 // locate finds the server and the path in an address. Names that only SSH uses are
 // replaced with those of the website.
 func locate(ctx context.Context, address string) (host, path string, ssh bool) {
@@ -122,15 +158,7 @@ func locate(ctx context.Context, address string) (host, path string, ssh bool) {
 		return "", "", false
 	}
 	if ssh && !strings.Contains(host, ".") {
-		// A name from the user's SSH settings, often one per account.
-		c := exec.CommandContext(ctx, "ssh", "-G", "--", host)
-		c.WaitDelay = 100 * time.Millisecond
-		out, _ := c.Output()
-		for _, line := range strings.Split(string(out), "\n") {
-			if real, ok := strings.CutPrefix(strings.TrimSpace(line), "hostname "); ok {
-				host = real
-			}
-		}
+		host = sshHost(ctx, host)
 	}
 	switch host = strings.ToLower(host); host {
 	case "ssh.github.com":
