@@ -173,7 +173,14 @@ struct MemoryPublicationSheet: View {
         }
         .onDisappear { if publication.phase == .sent { done() } }
     }
+    /// Stays until the outcome is known, whatever file is shown below.
+    @ViewBuilder private var doubt: some View {
+        if let doubt = publication.doubt {
+            Section { Label(doubt, systemImage: "questionmark.circle.fill").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true) }
+        }
+    }
     @ViewBuilder private var sent: some View {
+        doubt
         Section {
             LabeledContent("Хранилище") { Text(publication.store) }
             if let commit = publication.draft?.commit { LabeledContent("Коммит") { Text(commit).font(.body.monospaced()).textSelection(.enabled) } }
@@ -184,19 +191,19 @@ struct MemoryPublicationSheet: View {
     @ViewBuilder private var review: some View {
         if publication.phase == .unknown {
             Section {
-                Label(retract ? "Ответ не получен. Заметка могла уже пропасть из хранилища, а могла и остаться." : "Ответ не получен. Заметка могла уйти, а могла и не уйти.", systemImage: "questionmark.circle.fill").foregroundStyle(.orange)
+                if let doubt = publication.doubt { Label(doubt, systemImage: "questionmark.circle.fill").foregroundStyle(.orange) }
                 if let failure = publication.failure { Text(failure).textSelection(.enabled) }
                 Text("Повторите ту же команду с тем же файлом. \(retract ? "Дважды заметка не уберётся" : "Второй копии не будет").")
             }.fixedSize(horizontal: false, vertical: true)
-        }
+        } else { doubt }
         if publication.changed {
             Section {
-                Label("Файл или результаты проверок изменились. Прежний файл не отправлен. Ниже новый, посмотрите его заново.", systemImage: "arrow.triangle.2.circlepath").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                Label(publication.changeText, systemImage: "arrow.triangle.2.circlepath").foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
         }
         if !retract, model.memoryTeams.count > 1 {
             Section {
-                Picker("Хранилище", selection: Binding(get: { publication.store }, set: { name in Task { await publication.choose(name) } })) { ForEach(model.memoryTeams) { Text($0.name).tag($0.name) } }.disabled(locked)
+                Picker("Хранилище", selection: Binding(get: { publication.store }, set: { name in Task { await publication.choose(name) } })) { ForEach(model.memoryTeams) { Text($0.name).tag($0.name) } }.disabled(locked || publication.doubt != nil)
             }
         }
         if let draft = publication.draft { content(draft) }

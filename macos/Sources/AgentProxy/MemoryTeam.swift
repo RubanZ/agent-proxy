@@ -77,6 +77,7 @@ struct MemoryDraft: Codable, Equatable, Sendable {
     var notice: String
     var pushURL: String? // where Git really sends it
     var redirect: String? { pushURL.flatMap { $0.isEmpty || $0 == url ? nil : $0 } }
+    var place: String { (pushURL ?? url) + "\n" + branch }
     var warnings: [Finding] { findings.filter { !$0.blocks } }
 
     /// A line of the file with the places to look at. Columns count Unicode scalars, as in the core.
@@ -118,8 +119,9 @@ struct MemoryDraft: Codable, Equatable, Sendable {
         case stale, notSent, unknown
         /// Whatever is not surely a refusal may have been sent.
         init(_ message: String) {
-            if message.contains("файл, правила или результаты проверок изменились") || message.contains("посмотрите файл ещё раз") { self = .stale }
-            else if message.contains("неизвестно, ушла ли заметка") { self = .unknown }
+            // First of all: the reason inside an unknown outcome may look like any other answer.
+            if message.contains("неизвестно, ушла ли заметка") { self = .unknown }
+            else if message.contains("файл, правила или результаты проверок изменились") || message.contains("посмотрите файл ещё раз") { self = .stale }
             else if ["заметка не отправлена", "хранилище занято", "в сессии агента отправка запрещена", "работает старое ядро", "командное хранилище"].contains(where: message.contains) { self = .notSent }
             else { self = .unknown }
         }
@@ -134,6 +136,8 @@ struct MemoryDraft: Codable, Equatable, Sendable {
     @Published private(set) var failure: String?
     /// The file differs from the one the person has already seen.
     @Published private(set) var changed = false
+    /// Where an earlier attempt may have arrived. Only an answer about the same place settles it.
+    @Published private var doubts: Set<String> = []
     @Published var accepted = false
     @Published var reviewed = false
 
@@ -149,10 +153,18 @@ struct MemoryDraft: Codable, Equatable, Sendable {
         guard phase == .shown || phase == .unknown, sendable, let draft else { return false }
         return (draft.warnings.isEmpty || accepted) && (!changed || reviewed)
     }
+    var doubt: String? {
+        guard !doubts.isEmpty else { return nil }
+        return "Исход прошлой отправки неизвестен. " + (retract ? "Заметка могла уже пропасть из хранилища, а могла и остаться." : "Заметка могла уйти, а могла и не уйти.")
+    }
+    var changeText: String {
+        let refused = doubts.isEmpty && draft?.published != true
+        return "Файл или результаты проверок изменились. \(refused ? "Прежний файл не отправлен. " : "")Ниже новый, посмотрите его заново."
+    }
     private var command: [String] { ["memory", retract ? "retract" : "publish", note.id, "--store=" + store] }
 
     func choose(_ name: String) async {
-        guard phase == .loading || phase == .shown, name != store else { return }
+        guard phase == .loading || phase == .shown, doubts.isEmpty, name != store else { return }
         store = name; draft = nil; changed = false
         await check()
     }
@@ -167,6 +179,7 @@ struct MemoryDraft: Codable, Equatable, Sendable {
             guard check == checks else { return }
             if let old, old != new { changed = true }
             draft = new; accepted = false; reviewed = false
+            if new.published { doubts.remove(new.place) }
         } catch {
             guard check == checks else { return }
             failure = Self.text(error)
@@ -175,11 +188,12 @@ struct MemoryDraft: Codable, Equatable, Sendable {
     }
     func send() async {
         guard canSend, let draft, let hash = draft.hash else { return }
-        let uncertain = phase == .unknown
+        let repeated = phase == .unknown
         phase = .sending; failure = nil
         do {
             let data = try await model.bridge.call(command + ["--confirm=" + hash] + (draft.warnings.isEmpty ? [] : ["--accept-warnings"]))
-            guard let sent = try? JSONDecoder().decode(MemoryDraft.self, from: data), sent.published else { phase = .unknown; return }
+            guard let sent = try? JSONDecoder().decode(MemoryDraft.self, from: data), sent.published else { doubts.insert(draft.place); phase = .unknown; return }
+            doubts.remove(draft.place)
             self.draft = sent; phase = .sent
             await model.loadMemory(); await model.loadMemoryNotes()
         } catch {
@@ -188,9 +202,9 @@ struct MemoryDraft: Codable, Equatable, Sendable {
                 self.draft = nil; changed = true; accepted = false; reviewed = false; phase = .shown
                 await check()
             // A failed repetition says nothing about the first attempt.
-            case .notSent where uncertain: failure = "Повтор не прошёл. " + Self.text(error); phase = .unknown
+            case .notSent where repeated: failure = "Повтор не прошёл. " + Self.text(error); phase = .unknown
             case .notSent: failure = Self.text(error); phase = .shown
-            case .unknown: failure = Self.text(error); phase = .unknown
+            case .unknown: failure = Self.text(error); doubts.insert(draft.place); phase = .unknown
             }
         }
     }
