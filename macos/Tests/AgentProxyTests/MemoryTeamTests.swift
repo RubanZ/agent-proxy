@@ -261,7 +261,7 @@ import XCTest
         NSApplication.shared.setActivationPolicy(.prohibited)
         let window = NSSize(width: 1120, height: 780), sheet = NSSize(width: 720, height: 640), form = NSSize(width: 860, height: 1900)
         let stale = "заметка не отправлена: файл, правила или результаты проверок изменились", lost = "неизвестно, ушла ли заметка: ядро не ответило. Повторите ту же команду: второй копии не будет"
-        func screen(_ name: String, _ size: NSSize, end: Bool = false, _ view: () async throws -> AnyView) async throws {
+        @MainActor func screen(_ name: String, _ size: NSSize, end: Bool = false, _ view: @MainActor () async throws -> AnyView) async throws {
             for theme in [NSAppearance.Name.aqua, .darkAqua] {
                 for file in ["fail-confirm"] { try? drop(file) }
                 var unchecked = Self.draft(findings: [Self.mail, Self.access]); unchecked.visibility = "unknown"
@@ -271,7 +271,7 @@ import XCTest
                 try await draw("memory-team-" + name + suffix, AnyView(view.environmentObject(model)), size, theme, end: end ? "memory-team-" + name + "-end" + suffix : nil)
             }
         }
-        func publication(_ draft: MemoryDraft? = nil, retract: Bool = false, _ act: (MemoryPublication) async throws -> Void = { _ in }) async throws -> AnyView {
+        @MainActor func publication(_ draft: MemoryDraft? = nil, retract: Bool = false, _ act: @MainActor (MemoryPublication) async throws -> Void = { _ in }) async throws -> AnyView {
             if let draft { try write(draft, "draft.json") }
             let p = await self.publication(retract: retract)
             try await act(p)
