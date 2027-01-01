@@ -48,6 +48,16 @@ func playGit(args []string) int {
 	if at("TEST_BEFORE") {
 		change()
 	}
+	if left, _ := os.ReadFile(os.Getenv("TEST_RIVALS")); len(left) > 0 && slices.Contains(args, "push") {
+		at := "--git-dir=" + os.Getenv("TEST_RIVALS_REPOSITORY")
+		out, e := exec.Command(os.Getenv("TEST_GIT"), at, "commit-tree", "-p", "main", "-m", "rival", "main^{tree}").Output()
+		if e == nil {
+			e = exec.Command(os.Getenv("TEST_GIT"), at, "update-ref", "refs/heads/main", strings.TrimSpace(string(out))).Run()
+		}
+		if e = errors.Join(e, os.WriteFile(os.Getenv("TEST_RIVALS"), left[1:], 0600)); e != nil {
+			panic(e)
+		}
+	}
 	var in io.Reader = os.Stdin
 	if at("TEST_EXTRA_FILE") {
 		raw, _ := io.ReadAll(in)
@@ -95,6 +105,7 @@ func play(t *testing.T, names ...string) {
 		ok(t, os.WriteFile(filepath.Join(dir, name), raw, 0700))
 	}
 	t.Setenv("TEST_GIT", real)
+	t.Setenv("GORACE", os.Getenv("GORACE")+" atexit_sleep_ms=0") // or every command takes a second longer
 	if slices.Contains(names, "ssh") {
 		t.Setenv("GIT_SSH", filepath.Join(dir, "ssh")) // whatever the environment of the tests has
 		t.Setenv("GIT_SSH_COMMAND", "")
@@ -443,6 +454,23 @@ func TestAnotherProjectCannotTouchNotesByID(t *testing.T) {
 	ok(t, e)
 	if _, e = second.Publish(ctx, Publication{Store: "team", ID: n.ID}); e == nil || !strings.Contains(e.Error(), "другого проекта") {
 		t.Errorf("the ID is taken: %v", e)
+	}
+}
+
+// Every refusal here means that somebody else's commit got through, so it is not a reason to give up.
+func TestColleaguesWhoAreFirstManyTimes(t *testing.T) {
+	r := newRemote(t)
+	r.push(note(id("a"), func(*Note) {}))
+	m := colleague(t, r)
+	n := add(t, m, app, Note{Title: "Заметка"})
+	rivals := filepath.Join(t.TempDir(), "rivals")
+	ok(t, os.WriteFile(rivals, []byte("1234567"), 0600))
+	t.Setenv("TEST_RIVALS", rivals)
+	t.Setenv("TEST_RIVALS_REPOSITORY", r.dir)
+	play(t, "git")
+	sent := publish(t, m, Publication{ID: n.ID})
+	if left, e := os.ReadFile(rivals); e != nil || len(left) > 0 || r1(r) != sent.Commit || len(r.files()) != 3 {
+		t.Errorf("%q left, %v, sent %s, the repository has %s with %v", left, e, sent.Commit, r1(r), r.files())
 	}
 }
 

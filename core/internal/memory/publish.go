@@ -18,7 +18,7 @@ import (
 
 const (
 	publishLimit = 150 * time.Second
-	pushAttempts = 6
+	pushRetries  = time.Minute // for how long a push is repeated while colleagues are first
 )
 
 // Publication is a request of a person. Without the hash nothing is sent: the answer shows
@@ -80,6 +80,7 @@ func (m *Manager) Publish(ctx context.Context, p Publication) (Draft, error) {
 func (m *Manager) send(ctx context.Context, t teamEntry, p Publication) (Draft, error) {
 	parent := ""
 	var refused error // the last push
+	started := time.Now()
 	for attempt := 1; ; attempt++ {
 		notSent := func(e error) (Draft, error) {
 			return Draft{}, fmt.Errorf("заметка не отправлена: %w", e)
@@ -107,13 +108,14 @@ func (m *Manager) send(ctx context.Context, t teamEntry, p Publication) (Draft, 
 			return notSent(errors.New("файл, правила или результаты проверок изменились. Посмотрите новый файл и подтвердите его хеш"))
 		case len(d.Findings) > 0 && !p.Accept:
 			return notSent(errors.New("есть предупреждения: " + reasons(d.Findings, nil) + ". Если всё верно, подтвердите их параметром --accept-warnings"))
-		// A push is refused when a colleague was first. If nobody was, the reason is another one,
+		// A push is refused when a colleague was first. Any number of them may be, one after
+		// another, so time is limited and not attempts. If nobody was, the reason is another one,
 		// and a second attempt only covers a push that was still going on.
-		case refused != nil && (attempt > pushAttempts || attempt > 2 && head == parent):
+		case refused != nil && (time.Since(started) > pushRetries || attempt > 2 && head == parent):
 			return notSent(refused)
 		}
 		if refused != nil {
-			time.Sleep(time.Duration(attempt*100+rand.IntN(300)) * time.Millisecond)
+			time.Sleep(time.Duration(min(attempt, 5)*100+rand.IntN(300)) * time.Millisecond)
 		}
 		parent = head
 		repo, server := m.repo(t).At(d.PushURL)
