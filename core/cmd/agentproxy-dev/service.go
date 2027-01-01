@@ -5,6 +5,7 @@ import (
 	"agentproxy.dev/core/internal/engine"
 	"agentproxy.dev/core/internal/memory"
 	"agentproxy.dev/core/internal/platform"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"net/http/httptrace"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -164,6 +166,9 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 			leases = append(leases, copy)
 		}
 		s.mu.Unlock()
+		slices.SortFunc(leases, func(a, b Lease) int {
+			return cmp.Or(strings.Compare(a.Started, b.Started), strings.Compare(a.ID, b.ID))
+		})
 		config, revision := s.store.ConfigSnapshot()
 		writeJSON(w, map[string]any{"protocolVersion": 2, "engineUpdateVersion": 1, "addonVersion": addonVersion, "memoryVersion": memoryVersion, "memoryEnabled": s.memory().Wanted(), "profileSaveVersion": profileSaveVersion, "configRevision": revision, "coreVersion": version, "running": true, "config": config, "bypass": s.store.Bypass(), "sessions": leases, "usage": s.store.Usage(), "strictAvailable": false, "protection": platform.ProtectionDescription()})
 	case r.Method == "POST" && r.URL.Path == "/profile-save":

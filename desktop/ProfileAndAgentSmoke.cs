@@ -21,13 +21,15 @@ static class ProfileAndAgentSmoke
             config["profiles"]!.AsArray().Add(new JsonObject{["id"]=id,["name"]="Synthetic alternate",["endpoint"]="http://127.0.0.1:9"});
             config["agents"]!.AsArray()[0]!["mode"]="api";
             await core.Call(["config","set"],config.ToJsonString());
-            await window.SmokeRefresh();window.SmokeAgent(config["agents"]!.AsArray()[0]!["id"]!.ToString());window.SmokePage(1);
-            // A refresh started by the overview drops clicks and redraws this page when it ends.
-            await Wait(()=>!window.SmokeBusy);
+            await window.SmokeRefresh();window.SmokeAgent(config["agents"]!.AsArray()[0]!["id"]!.ToString());
+            await BackgroundRefreshSmoke.Run(core,window,Require,Wait);
+            await core.Call(["config","set"],config.ToJsonString());await window.SmokeRefresh();window.SmokePage(1);
             var combos=window.GetVisualDescendants().OfType<ComboBox>().Skip(1).ToArray();
             TextBox[] Paths()=>window.GetVisualDescendants().OfType<TextBox>().Where(x=>x.PlaceholderText=="Абсолютный путь к исходному CLI").ToArray();
             var paths=Paths();
             Button Find(string text)=>window.GetVisualDescendants().OfType<Button>().First(b=>b.Content?.ToString()==text);
+            // The configuration was restored behind the page's back: drop what it still shows as a draft.
+            Find("Отменить изменения").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var check=Find("Проверить прокси");var launch=Find("Открыть в терминале");
             Require(check.IsEnabled&&launch.IsEnabled,"Saved API configuration must allow its actions");
             int before=combos[0].SelectedIndex;combos[0].SelectedIndex=combos[0].ItemCount-1;
@@ -127,7 +129,6 @@ static class ProfileAndAgentSmoke
             // different window edited config while this page was idle.
             await core.Call(["config","set"],persisted["config"]!.ToJsonString());
             window.SmokePage(2);
-            await Wait(()=>!window.SmokeBusy);
             Find("Добавить профиль").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await Wait(()=>window.OwnedWindows.OfType<ProxyEditor>().Any());
             var actual=window.OwnedWindows.OfType<ProxyEditor>().Single();
