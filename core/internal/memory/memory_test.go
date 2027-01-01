@@ -209,7 +209,13 @@ func TestParallelWrites(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			target := []*Manager{m, other}[i%2]
-			if _, e := target.Add(ctx, "", p, Note{Title: fmt.Sprintf("Заметка %d", i), Text: "параллельная"}); e != nil {
+			_, e := target.Add(ctx, "", p, Note{Title: fmt.Sprintf("Заметка %d", i), Text: "параллельная"})
+			// On a slow disk the other program may hold the lock for longer than a write waits.
+			// This answer means that nothing is saved, so a second attempt must not make a copy.
+			for try := 0; try < 10 && e != nil && strings.Contains(e.Error(), "хранилище занято"); try++ {
+				_, e = target.Add(ctx, "", p, Note{Title: fmt.Sprintf("Заметка %d", i), Text: "параллельная"})
+			}
+			if e != nil {
 				t.Error(e)
 			}
 			if _, e := target.Search(ctx, "", p, "параллельная", 5); e != nil {

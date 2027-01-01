@@ -16,10 +16,9 @@ import (
 	"agentproxy.dev/core/internal/git"
 )
 
-const (
-	publishLimit = 150 * time.Second
-	pushRetries  = time.Minute // for how long a push is repeated while colleagues are first
-)
+const publishLimit = 150 * time.Second
+
+var pushRetries = time.Minute // for how long a push is repeated while colleagues are first
 
 // Publication is a request of a person. Without the hash nothing is sent: the answer shows
 // the file, and its hash is the consent to send exactly this file.
@@ -45,7 +44,7 @@ type Draft struct {
 	Findings   []Finding `json:"findings"`
 	Blocked    bool      `json:"blocked"`
 	Hash       string    `json:"hash,omitempty"` // absent if blocked
-	Published  bool      `json:"published"`      // exactly this file is in the repository
+	Published  bool      `json:"published"`      // exactly this file has got into the repository
 	Commit     string    `json:"commit,omitempty"`
 	Notice     string    `json:"notice"`
 }
@@ -78,24 +77,30 @@ func (m *Manager) Publish(ctx context.Context, p Publication) (Draft, error) {
 }
 
 func (m *Manager) send(ctx context.Context, t teamEntry, p Publication) (Draft, error) {
+	const again = ". Повторите ту же команду: второй копии не будет"
 	parent := ""
-	var refused error // the last push
+	var failed error    // the last push
+	var unclear []Draft // sent, but the server has not answered: it may have accepted them
 	started := time.Now()
-	for attempt := 1; ; attempt++ {
-		notSent := func(e error) (Draft, error) {
+	// After "not sent" the person does not withdraw a key, so it must be certain.
+	stop := func(e error, hint string) (Draft, error) {
+		if len(unclear) == 0 {
 			return Draft{}, fmt.Errorf("заметка не отправлена: %w", e)
 		}
+		return Draft{}, fmt.Errorf("неизвестно, ушла ли заметка: %w%s", e, hint)
+	}
+	for attempt := 1; ; attempt++ {
 		head, e := m.pull(ctx, t)
-		var d Draft
-		if e == nil {
-			// From here on only what the draft holds is used. Nothing is read from the settings again.
-			d, e = m.draft(ctx, t, p)
-		}
-		if e != nil && refused != nil {
-			return Draft{}, fmt.Errorf("неизвестно, ушла ли заметка: %w. Повторите ту же команду: второй копии не будет", e)
-		}
 		if e != nil {
-			return notSent(e)
+			return stop(e, again)
+		}
+		if d, ok := m.delivered(ctx, t, head, unclear); ok {
+			return d, nil
+		}
+		// From here on only what the draft holds is used. Nothing is read from the settings again.
+		d, e := m.draft(ctx, t, p)
+		if e != nil {
+			return stop(e, again)
 		}
 		if d.Published {
 			d.Commit = head
@@ -103,18 +108,18 @@ func (m *Manager) send(ctx context.Context, t teamEntry, p Publication) (Draft, 
 		}
 		switch {
 		case d.Blocked:
-			return notSent(errors.New(reasons(blocking(d.Findings), nil)))
+			return stop(errors.New(reasons(blocking(d.Findings), nil)), "")
 		case d.Hash != p.Hash:
-			return notSent(errors.New("файл, правила или результаты проверок изменились. Посмотрите новый файл и подтвердите его хеш"))
+			return stop(errors.New("файл, правила или результаты проверок изменились. Посмотрите новый файл и подтвердите его хеш"), "")
 		case len(d.Findings) > 0 && !p.Accept:
-			return notSent(errors.New("есть предупреждения: " + reasons(d.Findings, nil) + ". Если всё верно, подтвердите их параметром --accept-warnings"))
+			return stop(errors.New("есть предупреждения: "+reasons(d.Findings, nil)+". Если всё верно, подтвердите их параметром --accept-warnings"), "")
 		// A push is refused when a colleague was first. Any number of them may be, one after
 		// another, so time is limited and not attempts. If nobody was, the reason is another one,
 		// and a second attempt only covers a push that was still going on.
-		case refused != nil && (time.Since(started) > pushRetries || attempt > 2 && head == parent):
-			return notSent(refused)
+		case failed != nil && (time.Since(started) > pushRetries || attempt > 2 && head == parent):
+			return stop(failed, again)
 		}
-		if refused != nil {
+		if failed != nil {
 			time.Sleep(time.Duration(min(attempt, 5)*100+rand.IntN(300)) * time.Millisecond)
 		}
 		parent = head
@@ -123,14 +128,16 @@ func (m *Manager) send(ctx context.Context, t teamEntry, p Publication) (Draft, 
 			repo.Env = append(repo.Env, "GIT_DEFAULT_HASH=sha256")
 		}
 		if d.Commit, e = commitFile(ctx, repo, head, d); e != nil {
-			return notSent(e)
+			return stop(e, again)
 		}
-		// Never forced: the server accepts it only on top of the commit that we have seen.
-		if _, e = repo.Run(ctx, nil, "push", "-q", "--no-verify", "--no-signed", "--no-follow-tags", "--no-recurse-submodules", server, d.Commit+":refs/heads/"+d.Branch); e != nil {
-			refused = masked(e)
+		refused, e := repo.Push(ctx, server, d.Commit, d.Branch)
+		d.Published = true
+		if e != nil {
+			if failed = masked(e); !refused {
+				unclear = append(unclear, d)
+			}
 			continue
 		}
-		d.Published = true
 		// The next synchronization repeats this if it fails.
 		if _, e = repo.Run(ctx, nil, "update-ref", teamHead, d.Commit); e == nil {
 			if db, e := m.teamDB(ctx, t); e == nil && m.reindex(ctx, t, repo, db, d.Commit) == nil {
@@ -139,6 +146,38 @@ func (m *Manager) send(ctx context.Context, t teamEntry, p Publication) (Draft, 
 		}
 		return d, nil
 	}
+}
+
+// delivered looks for the commits of unclear pushes in the history of the branch. Only this
+// proves that one was accepted: a colleague may have changed the files since.
+func (m *Manager) delivered(ctx context.Context, t teamEntry, head string, unclear []Draft) (Draft, bool) {
+	if len(unclear) == 0 {
+		return Draft{}, false
+	}
+	accepted := func(d Draft) bool { return d.Commit == head }
+	if !slices.ContainsFunc(unclear, accepted) {
+		address, e := m.address(ctx, t, false)
+		if e != nil {
+			return Draft{}, false
+		}
+		ctx, cancel := context.WithTimeout(ctx, gitLimit)
+		defer cancel()
+		repo, server := m.reader(t, address)
+		// Only commits, if the server can do that.
+		// ponytail: the push was moments ago; behind more commits than this it stays unclear.
+		if _, e = repo.Run(ctx, nil, "fetch", "-q", "--depth=100", "--no-tags", "--no-write-commit-graph", "--filter=tree:0", server, "refs/heads/"+t.Branch); e != nil {
+			return Draft{}, false
+		}
+		accepted = func(d Draft) bool {
+			_, e := repo.Run(ctx, nil, "merge-base", "--is-ancestor", d.Commit, "FETCH_HEAD")
+			return e == nil
+		}
+	}
+	i := slices.IndexFunc(unclear, accepted)
+	if i < 0 {
+		return Draft{}, false
+	}
+	return unclear[i], true
 }
 func blocking(found []Finding) []Finding {
 	return slices.DeleteFunc(slices.Clone(found), func(f Finding) bool { return f.Level != "block" })
@@ -224,7 +263,7 @@ func (m *Manager) draft(ctx context.Context, t teamEntry, p Publication) (Draft,
 	if !p.Retract && !slices.Contains(t.Projects, n.Project) && !strings.HasPrefix(n.Project, "folder:") {
 		block("проект не разрешён для этого хранилища: memory team allow", line("project"))
 	}
-	d.Visibility = m.visibility(ctx, openAddress(t, target))
+	d.Visibility = m.visibility(ctx, t, target)
 	switch d.Visibility {
 	case "public":
 		block(errPublic.Error(), 0)

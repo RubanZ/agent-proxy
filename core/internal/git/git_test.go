@@ -3,6 +3,7 @@ package git
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -54,5 +55,93 @@ func TestAddressesAreThoseOfGit(t *testing.T) {
 		if e != nil || strings.TrimSpace(out) != address || fixed.Protocols != "https" {
 			t.Errorf("%s: fixed as %s %s %v", name, out, fixed.Protocols, e)
 		}
+	}
+}
+
+// Only an answer of the server for this branch is a refusal.
+func TestPushTellsARefusalFromSilence(t *testing.T) {
+	ctx := context.Background()
+	config := filepath.Join(t.TempDir(), "config")
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	if e := os.WriteFile(config, []byte("[user]\n\tname = a\n\temail = a@example.org\n"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	run := func(r Repo, args ...string) string {
+		t.Helper()
+		out, e := r.Run(ctx, strings.NewReader(""), args...)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return strings.TrimSpace(out)
+	}
+	remote, local := Repo{Dir: filepath.Join(t.TempDir(), "remote")}, Repo{Dir: filepath.Join(t.TempDir(), "local")}
+	for _, r := range []Repo{remote, local} {
+		if e := r.Init(ctx); e != nil {
+			t.Fatal(e)
+		}
+	}
+	tree := run(local, "hash-object", "-t", "tree", "-w", "--stdin")
+	first, other := run(local, "commit-tree", "-m", "1", tree), run(local, "commit-tree", "-m", "2", tree)
+	next := run(local, "commit-tree", "-m", "3", "-p", first, tree)
+	push := func(dir, commit string) (bool, error) {
+		path := filepath.ToSlash(dir)
+		if !strings.HasPrefix(path, "/") {
+			path = "/" + path
+		}
+		fixed, server := local.At("file://" + path)
+		return fixed.Push(ctx, server, commit, "main")
+	}
+	if refused, e := push(remote.Dir, first); refused || e != nil || run(remote, "rev-parse", "main") != first {
+		t.Errorf("accepted: %v %v", refused, e)
+	}
+	if refused, e := push(remote.Dir, other); !refused || e == nil || !strings.Contains(e.Error(), "[rejected]") {
+		t.Errorf("somebody else was first: %v %v", refused, e)
+	}
+	if refused, e := push(remote.Dir+"-none", next); refused || e == nil {
+		t.Errorf("no repository: %v %v", refused, e)
+	}
+	run(remote, "config", "receive.hideRefs", "refs/heads/main")
+	if refused, e := push(remote.Dir, next); !refused || e == nil || !strings.Contains(e.Error(), "[remote rejected]") {
+		t.Errorf("the server does not allow it: %v %v", refused, e)
+	}
+}
+
+// The real ssh, started by Git as it starts it for a fetch, with settings of this test.
+func TestSSHTargetIsThatOfGit(t *testing.T) {
+	if _, e := exec.LookPath("ssh"); e != nil {
+		t.Skip("no ssh")
+	}
+	dir := t.TempDir()
+	settings := filepath.Join(dir, "ssh settings")
+	if e := os.WriteFile(settings, []byte("Host work\n\tHostName Git.Example.org\n\tPort 2222\n\tUser alice\n"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	config := filepath.Join(dir, "config")
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	for _, name := range []string{"GIT_SSH", "GIT_SSH_COMMAND"} {
+		t.Setenv(name, "")
+		os.Unsetenv(name)
+	}
+	r := Repo{Dir: filepath.Join(dir, "none")}
+	for _, c := range []struct{ options, user, host, port, want string }{
+		{"", "", "work", "", "alice git.example.org 2222"},
+		{"", "git", "work", "22", "git git.example.org 22"},
+		{"", "git", "other.example.org", "", "git other.example.org 22"},
+		{" -p 2200", "git", "other.example.org", "", "git other.example.org 2200"},
+	} {
+		command := "ssh -F '" + filepath.ToSlash(settings) + "'" + c.options
+		if e := os.WriteFile(config, []byte("[core]\n\tsshCommand = \""+command+"\"\n"), 0600); e != nil {
+			t.Fatal(e)
+		}
+		user, host, port, e := r.SSHTarget(context.Background(), c.user, c.host, c.port)
+		if got := user + " " + host + " " + port; e != nil || got != c.want {
+			t.Errorf("%+v: %s %v", c, got, e)
+		}
+	}
+	t.Setenv("GIT_SSH_COMMAND", "no-such-ssh")
+	if _, _, _, e := r.SSHTarget(context.Background(), "git", "work", ""); e == nil {
+		t.Error("an unknown command has answered")
 	}
 }

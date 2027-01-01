@@ -5,6 +5,7 @@ package git
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -89,7 +90,7 @@ func (r Repo) command(ctx context.Context, args ...string) (*exec.Cmd, func()) {
 	return c, stop
 }
 
-// Run returns the output of one command. The input may be nil.
+// Run returns the output of one command, also if it has failed. The input may be nil.
 func (r Repo) Run(ctx context.Context, input io.Reader, args ...string) (string, error) {
 	var stderr bytes.Buffer
 	c, stop := r.command(ctx, args...)
@@ -106,7 +107,26 @@ func (r Repo) Run(ctx context.Context, input io.Reader, args ...string) (string,
 	case ctx.Err() != nil:
 		return "", ctx.Err()
 	}
-	return "", fmt.Errorf("git: %s", printable(strings.TrimSpace(stderr.String()), 500))
+	return string(out), fmt.Errorf("git: %s", printable(strings.TrimSpace(stderr.String()), 500))
+}
+
+// Push sends a commit to a branch, never by force: the server accepts it only on top of what
+// it has. The push is surely refused only if Git reports an answer for this branch. After any
+// other failure the commit may have been accepted.
+func (r Repo) Push(ctx context.Context, server, commit, branch string) (refused bool, e error) {
+	target := commit + ":refs/heads/" + branch
+	out, e := r.Run(ctx, nil, "push", "-q", "--porcelain", "--no-verify", "--no-signed", "--no-follow-tags", "--no-recurse-submodules", server, target)
+	if e == nil {
+		return false, nil
+	}
+	for _, line := range strings.Split(out, "\n") {
+		answer, found := strings.CutPrefix(line, "!\t"+target+"\t")
+		// Over HTTPS an older Git also says "remote rejected" if the server has not reported anything.
+		if found && (strings.HasPrefix(answer, "[rejected]") || strings.HasPrefix(answer, "[remote rejected]") && !strings.Contains(answer, "(expecting report)")) {
+			return true, fmt.Errorf("%w %s", e, printable(answer, 200))
+		}
+	}
+	return false, e
 }
 
 // printable keeps the text of a server from driving the terminal or hiding what it says.
@@ -156,6 +176,38 @@ func (r Repo) At(address string) (Repo, string) {
 	r.Protocols, _ = Protocol(address)
 	r.Options = append(slices.Clone(r.Options), "url."+address+".insteadOf="+name, "url."+address+".pushInsteadOf="+name)
 	return r, name
+}
+
+// Git prefers these in the same order. An alias runs in the shell of Git itself.
+const askSSH = `!f() { c=${GIT_SSH_COMMAND:-$(git config core.sshCommand)}; if test -n "$c"; then eval "$c -G \"\$@\""; else "${GIT_SSH:-ssh}" -G "$@"; fi; }; f`
+
+// SSHTarget tells where the ssh of the user goes for this address: a name from its settings,
+// often one per account, stands for a server with its port and user. It asks the command
+// that Git runs, and fails if this is not OpenSSH.
+func (r Repo) SSHTarget(ctx context.Context, user, host, port string) (string, string, string, error) {
+	args := []string{"agentproxy-ssh"}
+	if port != "" {
+		args = append(args, "-p", port)
+	}
+	name := host
+	if user != "" {
+		name = user + "@" + host
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second) // another client may not know the option
+	defer cancel()
+	r.Options = append(slices.Clone(r.Options), "alias.agentproxy-ssh="+askSSH)
+	out, e := r.Run(ctx, nil, append(args, "--", name)...)
+	if e != nil {
+		return "", "", "", e
+	}
+	found := map[string]string{"user": user, "hostname": host, "port": port}
+	for _, line := range strings.Split(out, "\n") {
+		key, value, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if _, known := found[key]; known {
+			found[key] = value
+		}
+	}
+	return found["user"], strings.ToLower(found["hostname"]), cmp.Or(found["port"], "22"), nil
 }
 
 // Init creates the repository.

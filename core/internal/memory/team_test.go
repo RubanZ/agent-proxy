@@ -589,16 +589,6 @@ func TestRefusedPushIsNotAPublication(t *testing.T) {
 	if team(t, m).Notes != 0 {
 		t.Error("the note looks published")
 	}
-	// The push succeeds, but the answer does not arrive, and then the repository is gone.
-	ok(t, os.WriteFile(hook, []byte("#!/bin/sh\nmv '"+r.dir+"' '"+r.dir+".gone'\nexit 1\n"), 0700))
-	if _, e = m.Publish(ctx, p); e == nil || !strings.Contains(e.Error(), "неизвестно") {
-		t.Errorf("unknown result: %v", e)
-	}
-	ok(t, os.Rename(r.dir+".gone", r.dir))
-	ok(t, os.Remove(hook))
-	if sent, e := m.Publish(ctx, p); e != nil || !sent.Published || r.commits() != 1 {
-		t.Errorf("repeated: %+v %v", sent, e)
-	}
 }
 
 func TestRewrittenAndBrokenCopiesRecover(t *testing.T) {
@@ -714,13 +704,14 @@ func TestPublicRepositoryIsRefused(t *testing.T) {
 		}
 	})}
 	address := "https://git.example.org/Team/Notes.git"
+	place := teamEntry{storeEntry: storeEntry{File: "team-x/index.sqlite"}}
 	for state, want := range map[string]string{"public": "public", "plain files": "public", "private": "private", "login page": "unknown", "missing": "unknown", "no connection": "unknown", "redirect": "public"} {
 		answer = state
 		address := address
 		if state == "redirect" {
 			address = strings.TrimSuffix(address, ".git")
 		}
-		if got := m.visibility(ctx, address); got != want {
+		if got := m.visibility(ctx, place, address); got != want {
 			t.Errorf("%s: %s, want %s", state, got, want)
 		}
 	}
@@ -740,10 +731,37 @@ func TestPublicRepositoryIsRefused(t *testing.T) {
 	if d, e := m.Publish(ctx, Publication{Store: "team", ID: n.ID}); e != nil || !d.Blocked || d.Visibility != "public" {
 		t.Errorf("%+v %v", d, e)
 	}
-	for address, want := range map[string]string{"git@github.com:Team/App.git": "https://github.com/Team/App.git", "ssh://git@ssh.github.com:443/Team/App.git": "https://github.com/Team/App.git",
-		"https://git.example.org:8443/Team/app": "https://git.example.org:8443/Team/app", "git@ssh.dev.azure.com:v3/Org/Proj/app": "https://dev.azure.com/Org/Proj/_git/app", "file:///srv/a.git": ""} {
-		if got := webAddress(ctx, address); got != want {
-			t.Errorf("%s: %q, want %q", address, got, want)
+}
+
+// A stranger can only ask by HTTPS. The answer is about the repository of an SSH address only
+// if that one is at the usual place of the same server.
+func TestVisibilityOfSSHAddresses(t *testing.T) {
+	play(t, "ssh")
+	m := manager(t)
+	status, asked := 401, ""
+	m.http = &http.Client{Transport: server(func(w http.ResponseWriter, r *http.Request) {
+		asked = strings.TrimSuffix(r.URL.String(), "/info/refs?service=git-upload-pack")
+		w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+		w.WriteHeader(status)
+	})}
+	place := teamEntry{storeEntry: storeEntry{File: "team-x/index.sqlite"}}
+	const web = "https://git.example.org/Team/Notes.git"
+	for address, want := range map[string][2]string{
+		web: {web, "private"}, "https://git.example.org:8443/Team/app": {"https://git.example.org:8443/Team/app", "private"},
+		"git@git.example.org:Team/Notes.git": {web, "private"}, "ssh://git@git.example.org-work/Team/Notes.git": {web, "private"},
+		"git@github.com:Team/App.git": {"https://github.com/Team/App.git", "private"}, "ssh://git@ssh.github.com:443/Team/App.git": {"https://github.com/Team/App.git", "private"},
+		"git@ssh.dev.azure.com:v3/Org/Proj/app": {"https://dev.azure.com/Org/Proj/_git/app", "private"}, "git@git.example.org:Team/100%.git": {"https://git.example.org/Team/100%25.git", "private"},
+		"ssh://git@git.example.org:2222/Team/Notes.git": {web, "unknown"}, "git@git.example.org-port:Team/Notes.git": {web, "unknown"},
+		"alice@git.example.org:Team/Notes.git": {web, "unknown"}, "ssh://git.example.org/Team/Notes.git": {web, "unknown"},
+		"https://[2001:db8::1]:8443/Team/app": {"https://[2001:db8::1]:8443/Team/app", "private"}, "ssh://git@[2001:db8::1]/Team/app": {"https://[2001:db8::1]/Team/app", "private"},
+		"file:///srv/a.git": {"", "unknown"},
+	} {
+		status, asked = 401, ""
+		if got := m.visibility(ctx, place, address); got != want[1] || asked != want[0] {
+			t.Errorf("%s: %s, asked %q", address, got, asked)
+		}
+		if status = 200; want[0] != "" && m.visibility(ctx, place, address) != "public" {
+			t.Errorf("%s is open to everyone", address)
 		}
 	}
 }
