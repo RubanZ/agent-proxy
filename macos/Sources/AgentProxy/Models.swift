@@ -59,6 +59,7 @@ struct Snapshot: Codable, Sendable {
     var bypass: ProxyBypass?
     var protocolVersion: Int?
     var addonVersion: Int?
+    var memoryVersion: Int?
     var coreVersion: String?
     var running: Bool
     var config: Configuration

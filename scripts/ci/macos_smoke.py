@@ -43,7 +43,7 @@ def main():
                    AGENTPROXY_DEV_SMOKE_ADDON=addon_repository(temp / "addon"))
         result = run([stage / "AgentProxy.app/Contents/MacOS/AgentProxy", "--smoke"], env=env, timeout=60)
         value = summary(result.stdout, "windowVisible")
-        report.update(require_true(value, ("windowVisible", "coreRunning", "addonsReady", "addonFlowPassed")))
+        report.update(require_true(value, ("windowVisible", "coreRunning", "addonsReady", "addonFlowPassed", "memoryFlowPassed")))
         if value.get("addons") != 1:
             raise SmokeFailure("summary-check")
     except Exception as caught:
