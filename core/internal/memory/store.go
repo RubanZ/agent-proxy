@@ -34,24 +34,33 @@ const (
 	writeLimit = 3 * time.Second // wait for a lock of another program
 )
 
-// Note is one record. A team store will keep it as one file, so every field is
-// plain text and the ID is valid in a file name.
+// Note is one record. A team store keeps it as one file, so every field is plain text
+// and the ID is valid in a file name.
 type Note struct {
 	ID           string   `json:"id"`
 	Project      string   `json:"project"`
 	Title        string   `json:"title"`
 	Text         string   `json:"text,omitempty"`
 	Keywords     []string `json:"keywords,omitempty"`
-	Agent        string   `json:"agent"` // claude, codex or user
+	Agent        string   `json:"agent"`            // claude, codex or user
+	Author       string   `json:"author,omitempty"` // who published it, only in a team store
+	Store        string   `json:"store,omitempty"`  // in answers: the name of the store
 	Created      string   `json:"created"`
 	Modified     string   `json:"modified"`
 	Commit       string   `json:"commit,omitempty"`
 	Supersedes   string   `json:"supersedes,omitempty"`
 	SupersededBy string   `json:"supersededBy,omitempty"`
 	Deleted      string   `json:"deleted,omitempty"`
+	score        float64
 }
 
 func (n *Note) check() error {
+	if e := n.limits(); e != nil {
+		return e
+	}
+	return n.secrets()
+}
+func (n *Note) limits() error {
 	n.Title, n.Text = visible(n.Title, false), visible(n.Text, true)
 	var keywords []string
 	for _, k := range n.Keywords {
@@ -74,7 +83,7 @@ func (n *Note) check() error {
 	case len([]rune(n.Text)) > maxText:
 		return fmt.Errorf("текст длиннее %d знаков", maxText)
 	}
-	return n.secrets()
+	return nil
 }
 
 // secrets names what was found and where, but never the value.
@@ -124,13 +133,41 @@ CREATE VIRTUAL TABLE note_terms USING fts5vocab(note_index, row);
 INSERT INTO note_index(note_index, rank) VALUES('secure-delete', 1);
 `}
 
-const columns = "n.id,n.project,n.title,n.body,n.keywords,n.agent,n.created,n.modified,n.git_commit,n.supersedes,n.superseded_by,n.deleted"
+// The index of a team store is made from its repository and can always be made again, so it
+// has no migrations of its own.
+const teamSchema = `
+ALTER TABLE notes ADD COLUMN author TEXT NOT NULL DEFAULT '';
+CREATE INDEX notes_replace ON notes(supersedes) WHERE supersedes<>'';
+CREATE INDEX notes_recent ON notes(project, created) WHERE superseded_by='' AND deleted='';
+CREATE TABLE files (name TEXT PRIMARY KEY, sha TEXT NOT NULL, build TEXT NOT NULL, reason TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE state (head TEXT NOT NULL, synced TEXT NOT NULL);
+INSERT INTO state VALUES('', '');
+`
+
+const columns = "n.id,n.project,n.title,n.body,n.keywords,n.agent,n.created,n.modified,n.git_commit,n.supersedes,n.superseded_by,n.deleted,"
 const live = "n.superseded_by='' AND n.deleted=''"
 
 type database struct {
 	sql    *sql.DB
 	file   string
 	writer chan struct{} // a queue: SQLite's own waiting for a lock is not fair
+	team   bool
+}
+
+// columns match scan. Personal stores have no author.
+func (d *database) columns() string {
+	if d.team {
+		return columns + "n.author"
+	}
+	return columns + "''"
+}
+
+// newest is the order of a list. Files of a team store come in any order.
+func (d *database) newest() string {
+	if d.team {
+		return "n.created DESC,n.seq DESC"
+	}
+	return "n.seq DESC"
 }
 
 // dsn never creates the file: a missing store must be reported, not replaced.
@@ -143,7 +180,7 @@ func dsn(file string) string {
 	return u.String()
 }
 
-func openDatabase(ctx context.Context, file string, create bool) (*database, error) {
+func openDatabase(ctx context.Context, file string, create, team bool) (*database, error) {
 	if create {
 		f, e := os.OpenFile(file, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 		if e != nil {
@@ -158,12 +195,15 @@ func openDatabase(ctx context.Context, file string, create bool) (*database, err
 		return nil, e
 	}
 	handle.SetMaxOpenConns(4)
-	d := &database{handle, file, make(chan struct{}, 1)}
+	d := &database{handle, file, make(chan struct{}, 1), team}
 	if create {
 		_, e = handle.ExecContext(ctx, "PRAGMA journal_mode=WAL")
 	}
 	if e == nil {
 		e = d.migrate(ctx, create)
+	}
+	if e == nil && create && team {
+		_, e = handle.ExecContext(ctx, teamSchema)
 	}
 	if e != nil {
 		handle.Close()
@@ -203,7 +243,7 @@ func (d *database) migrate(ctx context.Context, create bool) error {
 	})
 }
 
-var errDamaged = errors.New("damaged")
+var errDamaged = errors.New("файл хранилища повреждён")
 
 func errorCode(e error) int {
 	var s *sqlite.Error
@@ -217,8 +257,10 @@ func errorCode(e error) int {
 func (d *database) explain(e error) error {
 	code := errorCode(e)
 	switch {
+	case (e == errDamaged || code == 11 || code == 26) && d.team:
+		return fmt.Errorf("%w, его заменит следующая синхронизация", errDamaged)
 	case e == errDamaged || code == 11 || code == 26:
-		return fmt.Errorf("файл хранилища повреждён, AgentProxy его не меняет: %s", d.file)
+		return fmt.Errorf("%w, AgentProxy его не меняет: %s", errDamaged, d.file)
 	case code == 5 || code == 6:
 		return errors.New("хранилище занято другой программой, повторите позже")
 	case errors.Is(e, context.DeadlineExceeded) || code == 9:
@@ -252,7 +294,7 @@ func (d *database) write(ctx context.Context, f func(*sql.Tx) error) error {
 func scan(row interface{ Scan(...any) error }, extra ...any) (Note, error) {
 	var n Note
 	var keywords string
-	e := row.Scan(append([]any{&n.ID, &n.Project, &n.Title, &n.Text, &keywords, &n.Agent, &n.Created, &n.Modified, &n.Commit, &n.Supersedes, &n.SupersededBy, &n.Deleted}, extra...)...)
+	e := row.Scan(append([]any{&n.ID, &n.Project, &n.Title, &n.Text, &keywords, &n.Agent, &n.Created, &n.Modified, &n.Commit, &n.Supersedes, &n.SupersededBy, &n.Deleted, &n.Author}, extra...)...)
 	if e == nil && keywords != "" {
 		e = json.Unmarshal([]byte(keywords), &n.Keywords)
 	}
@@ -262,7 +304,7 @@ func (d *database) get(ctx context.Context, from interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, id string) (Note, int64, error) {
 	var seq int64
-	n, e := scan(from.QueryRowContext(ctx, "SELECT "+columns+",n.seq FROM notes n WHERE n.id=?", id), &seq)
+	n, e := scan(from.QueryRowContext(ctx, "SELECT "+d.columns()+",n.seq FROM notes n WHERE n.id=?", id), &seq)
 	if errors.Is(e, sql.ErrNoRows) {
 		return n, 0, errNoNote
 	}
@@ -283,20 +325,23 @@ func now() string { return time.Now().UTC().Format(time.RFC3339) }
 func insert(ctx context.Context, tx *sql.Tx, n *Note) error {
 	n.ID, n.Created = "m"+strings.ToLower(rand.Text()[:20]), now()
 	n.Modified = n.Created
+	return put(ctx, tx, *n)
+}
+func put(ctx context.Context, tx *sql.Tx, n Note) error {
 	keywords, _ := json.Marshal(n.Keywords)
-	r, e := tx.ExecContext(ctx, "INSERT INTO notes(id,project,title,body,keywords,agent,created,modified,git_commit,supersedes) VALUES(?,?,?,?,?,?,?,?,?,?)",
-		n.ID, n.Project, n.Title, n.Text, string(keywords), n.Agent, n.Created, n.Modified, n.Commit, n.Supersedes)
-	if e != nil {
+	r, e := tx.ExecContext(ctx, "INSERT INTO notes(id,project,title,body,keywords,agent,created,modified,git_commit,supersedes,deleted) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+		n.ID, n.Project, n.Title, n.Text, string(keywords), n.Agent, n.Created, n.Modified, n.Commit, n.Supersedes, n.Deleted)
+	if e != nil || n.Deleted != "" {
 		return e
 	}
 	seq, e := r.LastInsertId()
 	if e != nil {
 		return e
 	}
-	return index(ctx, tx, seq, *n)
+	return index(ctx, tx, seq, n)
 }
 
-// add is the only way into a store, so the checks are here.
+// add is the only way into a personal store, so the checks are here.
 func (d *database) add(ctx context.Context, n *Note) error {
 	if e := n.check(); e != nil {
 		return e
@@ -369,7 +414,7 @@ func (d *database) list(ctx context.Context, project string, all bool, limit, of
 		where += " AND n.project=?"
 		args = append(args, project)
 	}
-	rows, e := d.sql.QueryContext(ctx, "SELECT "+columns+" FROM notes n WHERE "+where+" ORDER BY n.seq DESC LIMIT ? OFFSET ?", append(args, limit, offset)...)
+	rows, e := d.sql.QueryContext(ctx, "SELECT "+d.columns()+" FROM notes n WHERE "+where+" ORDER BY "+d.newest()+" LIMIT ? OFFSET ?", append(args, limit, offset)...)
 	if e != nil {
 		return nil, e
 	}
@@ -472,15 +517,14 @@ func (d *database) rank(ctx context.Context, found map[int64]bool, terms, known 
 	for id := range found {
 		ids = append(ids, fmt.Sprint(id))
 	}
-	rows, e := d.sql.QueryContext(ctx, "SELECT "+columns+",i.title,i.keywords,i.body,n.seq FROM notes n JOIN note_index i ON i.rowid=n.seq WHERE "+live+" AND n.seq IN ("+strings.Join(ids, ",")+")")
+	rows, e := d.sql.QueryContext(ctx, "SELECT "+d.columns()+",i.title,i.keywords,i.body,n.seq FROM notes n JOIN note_index i ON i.rowid=n.seq WHERE "+live+" AND n.seq IN ("+strings.Join(ids, ",")+")")
 	if e != nil {
 		return nil, e
 	}
 	defer rows.Close()
 	type hit struct {
 		Note
-		score float64
-		seq   int64
+		seq int64
 	}
 	var hits []hit
 	phrase := strings.Join(words(text), " ")
@@ -521,7 +565,7 @@ func (d *database) rank(ctx context.Context, found map[int64]bool, terms, known 
 			h.score *= 1.5
 		}
 		if created, e := time.Parse(time.RFC3339, h.Created); e == nil {
-			h.score *= 1 + 0.25*math.Exp(-time.Since(created).Hours()/24/60)
+			h.score *= 1 + 0.25*math.Exp(-max(0, time.Since(created).Hours())/24/60)
 		}
 		hits = append(hits, h)
 	}

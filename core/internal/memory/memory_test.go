@@ -487,7 +487,12 @@ func TestProjectIdentity(t *testing.T) {
 }
 
 // go test -run '^$' -bench . ./internal/memory
-func BenchmarkMemory100k(b *testing.B) {
+func BenchmarkMemory100k(b *testing.B) { benchmarkSearch(b, false) }
+
+// BenchmarkTeam100k searches 100 thousand personal notes and as many notes of a team.
+func BenchmarkTeam100k(b *testing.B) { benchmarkSearch(b, true) }
+
+func benchmarkSearch(b *testing.B, team bool) {
 	m := Open(b.TempDir())
 	defer m.Close()
 	if e := m.Enable(); e != nil {
@@ -495,6 +500,16 @@ func BenchmarkMemory100k(b *testing.B) {
 	}
 	p := project("big")
 	fill(b, m, p, 100_000)
+	if team {
+		t := teamEntry{storeEntry: storeEntry{"team", "team-x/index.sqlite"}, Projects: []string{p.Key}}
+		m.cfg.Teams = append(m.cfg.Teams, t)
+		d, e := m.renew(ctx, t)
+		if e != nil {
+			b.Fatal(e)
+		}
+		fillStore(b, d, p, 100_000, 2)
+		m.run(t).busy <- struct{}{} // there is no repository to synchronize with
+	}
 	s, e := m.Session("codex", p)
 	if e != nil {
 		b.Fatal(e)
@@ -534,7 +549,11 @@ func fill(t testing.TB, m *Manager, p Project, count int) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	r := rand.New(rand.NewSource(1))
+	fillStore(t, d, p, count, 1)
+}
+func fillStore(t testing.TB, d *database, p Project, count int, seed int64) {
+	t.Helper()
+	r := rand.New(rand.NewSource(seed))
 	z := rand.NewZipf(r, 1.1, 5, 20000)
 	text := func(n int) string {
 		out := make([]string, n)
@@ -543,7 +562,7 @@ func fill(t testing.TB, m *Manager, p Project, count int) {
 		}
 		return strings.Join(out, " ")
 	}
-	e = d.write(ctx, func(tx *sql.Tx) error {
+	e := d.write(ctx, func(tx *sql.Tx) error {
 		for range count {
 			if e := insert(ctx, tx, &Note{Project: p.Key, Title: text(7), Keywords: []string{text(6)}, Text: text(80), Agent: "claude"}); e != nil {
 				return e

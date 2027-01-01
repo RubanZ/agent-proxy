@@ -3,11 +3,13 @@
 package memory
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -29,6 +31,9 @@ type settings struct {
 	Folders map[string]string         `json:"folders"` // folder → store name
 	Writer  WriterSettings            `json:"writer"`
 	Writers map[string]WriterSettings `json:"writers,omitempty"` // by store name
+	// Teams are not in Stores: older versions would take them for personal ones.
+	Teams []teamEntry `json:"teams,omitempty"`
+	Words []string    `json:"words,omitempty"` // to point out before publishing
 }
 type Manager struct {
 	Report  func(string) // optional
@@ -38,6 +43,11 @@ type Manager struct {
 	damaged error
 	opened  map[string]*slot
 	writer  writer
+	runs    map[string]*teamRun // by file of a team store
+	http    *http.Client
+	life    context.Context // of the background work
+	end     context.CancelFunc
+	work    sync.WaitGroup
 }
 
 // slot has its own lock: a store that is slow to open must not delay the others.
@@ -70,11 +80,14 @@ type Status struct {
 	Stores  []StoreStatus `json:"stores"`
 	Error   string        `json:"error,omitempty"`
 	Writer  WriterStatus  `json:"writer"`
+	Teams   []TeamStatus  `json:"teams"`
+	Words   []string      `json:"words"`
 }
 
 // Open reads the settings of <data>/memory and creates nothing.
 func Open(data string) *Manager {
-	m := &Manager{dir: filepath.Join(data, "memory"), opened: map[string]*slot{}}
+	m := &Manager{dir: filepath.Join(data, "memory"), opened: map[string]*slot{}, runs: map[string]*teamRun{}, http: &http.Client{Timeout: 10 * time.Second}}
+	m.life, m.end = context.WithCancel(context.Background())
 	raw, e := os.ReadFile(filepath.Join(m.dir, "config.json"))
 	if e == nil && json.Unmarshal(raw, &m.cfg) != nil || e != nil && !os.IsNotExist(e) {
 		m.cfg, m.damaged = settings{}, errors.New("настройки памяти повреждены: "+filepath.Join(m.dir, "config.json"))
@@ -86,6 +99,10 @@ func Open(data string) *Manager {
 }
 func (m *Manager) Close() {
 	m.stopWriter()
+	m.mu.Lock()
+	m.end() // under the lock: nothing new starts after this
+	m.mu.Unlock()
+	m.work.Wait()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for _, s := range m.opened {
@@ -120,7 +137,10 @@ func (m *Manager) edit(edit func(*settings) error) error {
 		return m.damaged
 	}
 	next := m.cfg
-	next.Stores = slices.Clone(m.cfg.Stores)
+	next.Stores, next.Teams, next.Words = slices.Clone(m.cfg.Stores), slices.Clone(m.cfg.Teams), slices.Clone(m.cfg.Words)
+	for i := range next.Teams {
+		next.Teams[i].Projects = append([]string{}, next.Teams[i].Projects...)
+	}
 	next.Folders = map[string]string{}
 	for k, v := range m.cfg.Folders {
 		next.Folders[k] = v
@@ -142,6 +162,7 @@ func (m *Manager) edit(edit func(*settings) error) error {
 	return e
 }
 
+var errStoreName = errors.New("имя хранилища: до 40 букв, цифр и знаков . _ -")
 var storeName = regexp.MustCompile(`^[\p{L}\p{N}][\p{L}\p{N}._-]{0,39}$`)
 
 func (s settings) store(name string) (storeEntry, error) {
@@ -150,13 +171,16 @@ func (s settings) store(name string) (storeEntry, error) {
 			return entry, nil
 		}
 	}
+	if _, e := s.team(name); e == nil {
+		return storeEntry{}, fmt.Errorf("%s — командное хранилище: заметки попадают в него через memory publish", name)
+	}
 	return storeEntry{}, fmt.Errorf("хранилище %q не найдено", name)
 }
 func (m *Manager) create(s *settings, name string) error {
 	entry := storeEntry{Name: name, File: strings.ToLower(rand.Text()[:16]) + ".sqlite"}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	d, e := openDatabase(ctx, filepath.Join(m.dir, "stores", entry.File), true)
+	d, e := openDatabase(ctx, filepath.Join(m.dir, "stores", entry.File), true, false)
 	if e != nil {
 		return e
 	}
@@ -181,11 +205,11 @@ func (m *Manager) Disable() error {
 }
 func (m *Manager) AddStore(name string) error {
 	if !storeName.MatchString(name) {
-		return errors.New("имя хранилища: до 40 букв, цифр и знаков . _ -")
+		return errStoreName
 	}
 	return m.change(func(s *settings) error {
-		if _, e := s.store(name); e == nil {
-			return errors.New("хранилище с таким именем уже есть")
+		if e := s.free(name, ""); e != nil {
+			return e
 		}
 		return m.create(s, name)
 	})
@@ -245,9 +269,15 @@ func (m *Manager) RemoveStore(name string, force bool) error {
 		d.close()
 		delete(m.opened, entry.File)
 	}
+	if e = removeDatabase(filepath.Join(m.dir, "stores", entry.File)); e != nil {
+		return fmt.Errorf("хранилище отключено, но файл не удалён: %w", e)
+	}
+	return nil
+}
+func removeDatabase(file string) error {
 	for _, suffix := range []string{"", "-wal", "-shm"} {
-		if e = os.Remove(filepath.Join(m.dir, "stores", entry.File+suffix)); e != nil && !os.IsNotExist(e) {
-			return fmt.Errorf("хранилище отключено, но файл не удалён: %w", e)
+		if e := os.Remove(file + suffix); e != nil && !os.IsNotExist(e) {
+			return e
 		}
 	}
 	return nil
@@ -314,7 +344,8 @@ func contains(folder, path string) bool {
 // db opens a store on first use. A removed store never comes back.
 func (m *Manager) db(file string) (*database, error) {
 	m.mu.Lock()
-	if !slices.ContainsFunc(m.cfg.Stores, func(s storeEntry) bool { return s.File == file }) {
+	team := slices.ContainsFunc(m.cfg.Teams, func(t teamEntry) bool { return t.File == file })
+	if !team && !slices.ContainsFunc(m.cfg.Stores, func(s storeEntry) bool { return s.File == file }) {
 		m.mu.Unlock()
 		return nil, errors.New("хранилище удалено")
 	}
@@ -335,7 +366,7 @@ func (m *Manager) db(file string) (*database, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), hookLimit)
 	defer cancel()
-	d, e := openDatabase(ctx, filepath.Join(m.dir, "stores", file), false)
+	d, e := openDatabase(ctx, filepath.Join(m.dir, "stores", file), false, team)
 	if e == nil {
 		s.db = d
 	}
@@ -357,7 +388,7 @@ func (m *Manager) use(file string, f func(*database) error) error {
 func (m *Manager) Status(ctx context.Context) Status {
 	writer := m.WriterStatus()
 	m.mu.Lock()
-	cfg, out := m.cfg, Status{Writer: writer, Enabled: m.cfg.Enabled, Stores: []StoreStatus{}}
+	cfg, out := m.cfg, Status{Writer: writer, Enabled: m.cfg.Enabled, Stores: []StoreStatus{}, Teams: []TeamStatus{}, Words: append([]string{}, m.cfg.Words...)}
 	if m.damaged != nil {
 		out.Error = m.damaged.Error()
 	}
@@ -381,7 +412,109 @@ func (m *Manager) Status(ctx context.Context) Status {
 		}
 		out.Stores = append(out.Stores, s)
 	}
+	for _, t := range cfg.Teams {
+		out.Teams = append(out.Teams, m.teamStatus(ctx, t))
+	}
 	return out
+}
+
+// sources lists the stores to read: the named one, or the personal store of the project
+// together with the team stores where the project is allowed.
+func (m *Manager) sources(name string, p Project) ([]storeEntry, error) {
+	cfg := m.snapshot()
+	if t, e := cfg.team(name); e == nil {
+		return []storeEntry{t.storeEntry}, nil
+	}
+	entry, e := m.choose(name, p)
+	if e != nil {
+		return nil, e
+	}
+	out := []storeEntry{entry}
+	if name == "" {
+		for _, t := range cfg.teamsOf(p.Key) {
+			out = append(out, t.storeEntry)
+		}
+	}
+	return out, nil
+}
+
+func byScore(a, b Note) int { return cmp.Compare(b.score, a.score) }
+func byDate(a, b Note) int  { return cmp.Compare(b.Created, a.Created) }
+
+// gather asks the stores at once and merges what came in time: a slow or broken store must
+// not hide the notes of the others. The error means that no store has answered.
+func (m *Manager) gather(ctx context.Context, stores []storeEntry, limit int, order func(a, b Note) int, ask func(context.Context, *database) ([]Note, error)) ([]Note, error) {
+	type answer struct {
+		store int
+		notes []Note
+		e     error
+	}
+	answers := make(chan answer, len(stores))
+	for i, s := range stores {
+		go func() {
+			a := answer{store: i}
+			a.e = m.use(s.File, func(d *database) (e error) { a.notes, e = ask(ctx, d); return })
+			answers <- a
+		}()
+	}
+	all := make([][]Note, len(stores))
+	var failed error
+	answered := 0
+wait:
+	for range stores {
+		select {
+		case a := <-answers:
+			if a.e != nil {
+				failed = a.e
+				continue
+			}
+			answered++
+			for i := range a.notes {
+				a.notes[i].Store = stores[a.store].Name
+			}
+			all[a.store] = a.notes
+		case <-ctx.Done(): // SQLite may still wait for a lock; the agent must not
+			failed = errors.New("хранилище не ответило вовремя")
+			break wait
+		}
+	}
+	if answered == 0 {
+		return nil, failed
+	}
+	if len(stores) == 1 {
+		return all[0], nil
+	}
+	// A published note is in two stores; the personal copy comes first. A note replaced in
+	// one of them is outdated in the other as well.
+	out, seen := []Note{}, map[string]bool{}
+	for _, notes := range all {
+		for _, n := range notes {
+			if !seen[n.ID] {
+				seen[n.ID] = true
+				out = append(out, n)
+			}
+		}
+	}
+	outdated := map[string]bool{}
+	for i, s := range stores {
+		if all[i] == nil || len(out) == 0 {
+			continue
+		}
+		m.use(s.File, func(d *database) error {
+			args := make([]any, len(out))
+			for i, n := range out {
+				args[i] = n.ID
+			}
+			ids, e := column(d.sql.QueryContext(ctx, "SELECT id FROM notes WHERE superseded_by<>'' AND deleted='' AND id IN (?"+strings.Repeat(",?", len(args)-1)+")", args...))
+			for _, id := range ids {
+				outdated[id] = true
+			}
+			return e
+		})
+	}
+	out = slices.DeleteFunc(out, func(n Note) bool { return n.SupersededBy == "" && n.Deleted == "" && outdated[n.ID] })
+	slices.SortStableFunc(out, order)
+	return out[:min(limit, len(out))], nil
 }
 
 // The methods below serve the person at the CLI. An empty store name means the
@@ -397,21 +530,27 @@ func (m *Manager) save(ctx context.Context, file string, p Project, n *Note) err
 	n.Project = p.Key
 	return m.use(file, func(d *database) error { return d.add(ctx, n) })
 }
-func (m *Manager) Search(ctx context.Context, store string, p Project, text string, limit int) (out []Note, e error) {
-	entry, e := m.choose(store, p)
+func (m *Manager) Search(ctx context.Context, store string, p Project, text string, limit int) ([]Note, error) {
+	stores, e := m.sources(store, p)
 	if e != nil {
 		return nil, e
 	}
-	e = m.use(entry.File, func(d *database) (e error) { out, e = d.search(ctx, p.Key, text, limit, false); return })
-	return
+	return m.gather(ctx, stores, limit, byScore, func(ctx context.Context, d *database) ([]Note, error) {
+		return d.search(ctx, p.Key, text, limit, false)
+	})
 }
-func (m *Manager) List(ctx context.Context, store string, p Project, all bool, limit, offset int) (out []Note, e error) {
-	entry, e := m.choose(store, p)
+func (m *Manager) List(ctx context.Context, store string, p Project, all bool, limit, offset int) ([]Note, error) {
+	stores, e := m.sources(store, p)
 	if e != nil {
 		return nil, e
 	}
-	e = m.use(entry.File, func(d *database) (e error) { out, e = d.list(ctx, p.Key, all, limit, offset); return })
-	return
+	if len(stores) == 1 {
+		return m.gather(ctx, stores, limit, byDate, func(ctx context.Context, d *database) ([]Note, error) { return d.list(ctx, p.Key, all, limit, offset) })
+	}
+	notes, e := m.gather(ctx, stores, limit+offset, byDate, func(ctx context.Context, d *database) ([]Note, error) {
+		return d.list(ctx, p.Key, all, limit+offset, 0)
+	})
+	return notes[min(offset, len(notes)):], e
 }
 
 // byID looks through every store: the person knows only the ID.
@@ -440,9 +579,33 @@ func (m *Manager) byID(store string, f func(*database) error) error {
 	return failed
 }
 func (m *Manager) Show(ctx context.Context, store, id string) (n Note, e error) {
-	e = m.byID(store, func(d *database) (e error) { n, _, e = d.get(ctx, d.sql, id); return })
+	find := func(d *database) (e error) { n, _, e = d.get(ctx, d.sql, id); return }
+	if _, e = m.snapshot().team(store); e != nil { // not the name of a team store
+		if e = m.byID(store, find); e != errNoNote {
+			return
+		}
+	}
+	e = m.byTeamID(store, &n, find)
 	return
 }
 func (m *Manager) Delete(ctx context.Context, store, id string) error {
-	return m.byID(store, func(d *database) error { return d.remove(ctx, id) })
+	e := m.byID(store, func(d *database) error { return d.remove(ctx, id) })
+	if e == errNoNote && m.byTeamID("", &Note{}, func(d *database) error { _, _, e := d.get(ctx, d.sql, id); return e }) == nil {
+		return errors.New("это заметка командного хранилища: её убирает memory retract")
+	}
+	return e
+}
+
+// byTeamID looks for a note in the team stores.
+func (m *Manager) byTeamID(store string, n *Note, f func(*database) error) error {
+	for _, t := range m.snapshot().Teams {
+		if store != "" && !strings.EqualFold(store, t.Name) {
+			continue
+		}
+		if m.use(t.File, f) == nil {
+			n.Store = t.Name
+			return nil
+		}
+	}
+	return errNoNote
 }
