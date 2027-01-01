@@ -203,7 +203,7 @@ struct MemorySettings: View {
             }
         }
         .confirmationDialog("Удалить хранилище «\(removing?.name ?? "")»?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible, presenting: removing) { store in
-            Button("Удалить вместе с заметками", role: .destructive) { change(["store", "remove", store.name, "--force"]) }
+            Button("Удалить вместе с заметками", role: .destructive) { Task { await model.action { try await model.removeMemoryStore(store) } } }
             Button("Отмена", role: .cancel) {}
         } message: { Text("Заметок: \($0.notes). Восстановить их нельзя. Привязанные папки перейдут в хранилище по умолчанию.") }
     }

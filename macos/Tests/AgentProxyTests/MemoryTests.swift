@@ -104,6 +104,11 @@ import XCTest
         XCTAssertEqual(model.error, "хранилище с таким именем уже есть")
         XCTAssertEqual(model.memory.status?.stores.count, 2)
     }
+    /// The core refuses to remove a store that still has folders.
+    func testRemovedStoreReleasesItsFoldersFirst() async throws {
+        try await model.removeMemoryStore(Self.status().stores[1])
+        XCTAssertEqual(calls(), ["memory folder unbind /demo/work", "memory store remove work --force"])
+    }
     func testWriterCommands() {
         var draft = MemoryWriterDraft(MemoryWriter(agent: "", otherProviders: false))
         XCTAssertEqual(draft.arguments(store: nil), ["writer", "off"])

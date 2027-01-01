@@ -64,7 +64,7 @@ struct AgentProxyApp: App {
             await model.loadMemoryNotes()
             guard let note = model.memory.notes?.first, try await model.openMemoryNote(note.id, store: "work").text == "Нужен уникальный индекс" else { return false }
             try await model.removeMemoryNote(note.id, store: "work")
-            try await model.changeMemory(["store", "remove", "work", "--force"])
+            try await model.removeMemoryStore(work)
             await model.setMemoryEnabled(false)
             return model.memory.status?.enabled == false && model.memory.status?.stores.map(\.name) == ["personal"] && model.error == nil
         } catch { model.error = error.localizedDescription; return false }

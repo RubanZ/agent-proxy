@@ -141,6 +141,11 @@ extension AppModel {
         guard draft.valid else { throw CLIError(message: "Лимит запусков в день — от 1 до 1000") }
         try await changeMemory(draft.arguments(store: store))
     }
+    /// The core refuses while folders are bound; without a binding they use the default store.
+    func removeMemoryStore(_ store: MemoryStore) async throws {
+        for folder in store.folders { try await changeMemory(["folder", "unbind", folder]) }
+        try await changeMemory(["store", "remove", store.name, "--force"])
+    }
     /// Keeps what is already on the screen; `more` adds a page.
     func loadMemoryNotes(more: Bool = false) async {
         guard running, memorySupported, let store = memory.shown?.name else { return }
