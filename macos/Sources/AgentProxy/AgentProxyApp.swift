@@ -12,7 +12,7 @@ struct AgentProxyApp: App {
         if env["AGENTPROXY_DEV_SMOKE_PROFILE"] == "1" {
             for _ in 0..<200 { if model.profileSmokeDone { break }; try? await Task.sleep(for: .milliseconds(100)) }
         }
-        let addonFlow = await smokeAddon(env), memoryFlow = await smokeMemory(env)
+        let addonFlow = await smokeAddon(env), memoryFlow = await smokeMemory(env), teamFlow = await smokeMemoryTeam(env)
         try? await Task.sleep(for: .seconds(1))
         guard let window = NSApplication.shared.windows.first(where: { $0.title == AppIdentity.name }), let view = window.contentView,
               let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
@@ -20,7 +20,7 @@ struct AgentProxyApp: App {
         if let png = bitmap.representation(using: .png, properties: [:]) {
             do {
                 try png.write(to: URL(fileURLWithPath: path), options: .atomic)
-                let result: [String: Any] = ["windowVisible": window.isVisible, "width": view.bounds.width, "height": view.bounds.height, "coreRunning": model.running, "agents": model.config.agents.count, "profiles": model.config.profiles.count, "addons": model.addons.count, "addonsReady": model.addonsState == .ready, "addonFlowPassed": addonFlow, "memoryFlowPassed": memoryFlow, "error": model.error ?? "", "profileEditorPassed": model.profileSmokeDone && !model.profileSmokeFailed]
+                let result: [String: Any] = ["windowVisible": window.isVisible, "width": view.bounds.width, "height": view.bounds.height, "coreRunning": model.running, "agents": model.config.agents.count, "profiles": model.config.profiles.count, "addons": model.addons.count, "addonsReady": model.addonsState == .ready, "addonFlowPassed": addonFlow, "memoryFlowPassed": memoryFlow, "teamFlowPassed": teamFlow, "error": model.error ?? "", "profileEditorPassed": model.profileSmokeDone && !model.profileSmokeFailed]
                 if ConnectionAcceptance.enabled, let directory = env["AGENTPROXY_DEV_ACCEPTANCE_DIR"] {
                     let safe: [String:Any] = ["windowVisible":window.isVisible,"profiles":model.config.profiles.count,"profileEditorPassed":model.profileSmokeDone && !model.profileSmokeFailed,"listVisible":ConnectionAcceptance.visibleProfile(),"engineReady":model.connectionEngine?.state == "ready","phase":ConnectionAcceptance.phase,"saveAction":ConnectionAcceptance.saveAction]
                     try JSONSerialization.data(withJSONObject:safe,options:.sortedKeys).write(to:URL(fileURLWithPath:directory).appendingPathComponent("macos-result.json"),options:.atomic)
@@ -67,6 +67,40 @@ struct AgentProxyApp: App {
             try await model.removeMemoryStore(work)
             await model.setMemoryEnabled(false)
             return model.memory.status?.enabled == false && model.memory.status?.stores.map(\.name) == ["personal"] && model.error == nil
+        } catch { model.error = error.localizedDescription; return false }
+    }
+    /// Командное хранилище в локальном bare-репозитории: подключить, разрешить, опубликовать, найти, убрать, отключить.
+    @MainActor private func smokeMemoryTeam(_ env: [String: String]) async -> Bool {
+        guard env["AGENTPROXY_DEV_SMOKE"] == "1", let url = env["AGENTPROXY_DEV_SMOKE_TEAM"], let project = env["AGENTPROXY_DEV_SMOKE_PROJECT"], model.bridge.dataDirectory.path.contains("smoke") else { return false }
+        do {
+            await model.setMemoryEnabled(true)
+            try await model.addMemoryTeam(name: "team", url: url, branch: "")
+            guard model.memoryTeams.first?.visibility == "unknown", model.memoryTeams.first?.projects == [] else { return false }
+            try await model.changeMemory(["team", "allow", "team", "--project=" + project])
+            guard model.memoryTeams.first?.projects.count == 1 else { return false }
+            _ = try await model.bridge.call(["memory", "add", "--store=personal", "--project=" + project, "--title=Повторный вебхук создаёт второй заказ"], input: Data("Нужен уникальный индекс".utf8))
+            model.chooseMemoryStore("personal"); model.memory.query = ""
+            await model.loadMemoryNotes()
+            guard let note = model.memory.notes?.first, let publication = model.memoryPublication(note, store: "personal"), !publication.retract else { return false }
+            await publication.check()
+            // Локальный адрес не проверить на закрытость, поэтому без отметки отправки нет.
+            guard publication.draft?.file?.contains("Нужен уникальный индекс") == true, publication.draft?.warnings.count == 1, !publication.canSend else { return false }
+            publication.accepted = true
+            await publication.send()
+            guard publication.phase == .sent else { model.error = publication.failure; return false }
+            model.chooseMemoryStore("team"); model.memory.query = "вебхука"
+            await model.loadMemoryNotes()
+            guard let found = model.memory.notes?.first, found.id == note.id, found.author == "CI Person", let retraction = model.memoryPublication(found, store: "team"), retraction.retract else { return false }
+            await retraction.check()
+            retraction.accepted = true
+            await retraction.send()
+            guard retraction.phase == .sent else { model.error = retraction.failure; return false }
+            await model.syncMemoryTeam("team")
+            await model.loadMemoryNotes()
+            guard model.memory.notes == [], model.memoryTeams.first?.notes == 0 else { return false }
+            await model.removeMemoryTeam("team")
+            await model.setMemoryEnabled(false)
+            return model.memoryTeams.isEmpty && model.memory.status?.enabled == false && model.error == nil
         } catch { model.error = error.localizedDescription; return false }
     }
     private var captureTheme: ColorScheme? {

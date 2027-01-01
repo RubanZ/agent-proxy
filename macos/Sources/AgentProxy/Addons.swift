@@ -188,9 +188,13 @@ extension AppModel {
 }
 
 /// Drops the program name and explains Git failures, keeping the original text.
-func addonMessage(_ text: String) -> String {
+func helperMessage(_ text: String) -> String {
     var text = text
     if let name = text.range(of: #"^AgentProxy[^:\n]*: "#, options: .regularExpression) { text.removeSubrange(name) }
+    return text
+}
+func addonMessage(_ text: String) -> String {
+    let text = helperMessage(text)
     guard text.hasPrefix("git: ") else { return text }
     return "Git не смог скачать дополнение. Проверьте адрес, версию, сеть и доступ к репозиторию.\n" + text
 }
