@@ -207,6 +207,7 @@ struct MemoryPublicationSheet: View {
         Section("Куда уйдёт") {
             LabeledContent("Хранилище") { Text(draft.store) }
             LabeledContent("Репозиторий") { Text(draft.url).textSelection(.enabled) }
+            if let address = draft.redirect { LabeledContent("Git отправит на") { Text(address).textSelection(.enabled) } }
             LabeledContent("Ветка") { Text(draft.branch).textSelection(.enabled) }
             LabeledContent("Доступ") { MemoryAccess(visibility: draft.visibility) }
             LabeledContent("Файл") { Text(draft.path).textSelection(.enabled) }

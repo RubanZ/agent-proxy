@@ -159,6 +159,16 @@ import XCTest
         let outside = Self.draft(findings: [.init(level: "warning", kind: "x", line: 3, column: 900, length: 5)]).lines[2]
         XCTAssertEqual(outside.pieces.map(\.marked), [false])
     }
+    /// Settings of Git may replace the address, so the person sees where the file really goes.
+    func testRealAddressIsShownWhenGitReplacesIt() {
+        var d = Self.draft()
+        XCTAssertNil(d.redirect)
+        d.pushURL = d.url
+        XCTAssertNil(d.redirect)
+        d.pushURL = "ssh://git@git.example.org/demo/notes.git"
+        XCTAssertEqual(d.redirect, "ssh://git@git.example.org/demo/notes.git")
+        XCTAssertEqual(MemoryPublication.Failure("заметка не отправлена: хранилище с этим именем подключили заново, посмотрите файл ещё раз"), .stale)
+    }
     func testWarningsNeedTheirOwnConsent() async {
         let p = await publication()
         XCTAssertEqual(calls(), ["memory publish n1 --store=team"])
@@ -264,7 +274,7 @@ import XCTest
         @MainActor func screen(_ name: String, _ size: NSSize, end: Bool = false, _ view: @MainActor () async throws -> AnyView) async throws {
             for theme in [NSAppearance.Name.aqua, .darkAqua] {
                 for file in ["fail-confirm"] { try? drop(file) }
-                var unchecked = Self.draft(findings: [Self.mail, Self.access]); unchecked.visibility = "unknown"
+                var unchecked = Self.draft(findings: [Self.mail, Self.access]); unchecked.visibility = "unknown"; unchecked.pushURL = "ssh://git@git.example.org/demo/notes.git"
                 try write(unchecked, "draft.json"); try write(Self.status(), "status.json"); try write([Self.teamNote], "notes.json"); try write(Self.teamNote, "note.json")
                 model.snapshot = Self.snapshot(); model.memory = MemoryState(); model.memory.status = Self.status(); model.selection = "memory"; model.error = nil
                 let suffix = theme == .aqua ? "-light" : "-dark", view = try await view()

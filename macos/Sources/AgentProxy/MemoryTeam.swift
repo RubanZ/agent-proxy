@@ -75,6 +75,8 @@ struct MemoryDraft: Codable, Equatable, Sendable {
     var published: Bool
     var commit: String?
     var notice: String
+    var pushURL: String? // where Git really sends it
+    var redirect: String? { pushURL.flatMap { $0.isEmpty || $0 == url ? nil : $0 } }
     var warnings: [Finding] { findings.filter { !$0.blocks } }
 
     /// A line of the file with the places to look at. Columns count Unicode scalars, as in the core.
@@ -116,7 +118,7 @@ struct MemoryDraft: Codable, Equatable, Sendable {
         case stale, notSent, unknown
         /// Whatever is not surely a refusal may have been sent.
         init(_ message: String) {
-            if message.contains("файл, правила или результаты проверок изменились") { self = .stale }
+            if message.contains("файл, правила или результаты проверок изменились") || message.contains("посмотрите файл ещё раз") { self = .stale }
             else if message.contains("неизвестно, ушла ли заметка") { self = .unknown }
             else if ["заметка не отправлена", "хранилище занято", "в сессии агента отправка запрещена", "работает старое ядро", "командное хранилище"].contains(where: message.contains) { self = .notSent }
             else { self = .unknown }
