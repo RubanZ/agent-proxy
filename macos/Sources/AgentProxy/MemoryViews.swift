@@ -1,6 +1,6 @@
 import SwiftUI
 
-private func footnote(_ text: String) -> some View {
+func memoryFootnote(_ text: String) -> some View {
     Text(text).font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
 }
 
@@ -59,14 +59,14 @@ struct MemoryNotes: View {
     @EnvironmentObject var model: AppModel
     @State private var opened: MemoryNote?
     @State private var removing: MemoryNote?
-    private var stores: [MemoryStore] { model.memory.status?.stores ?? [] }
-    private var store: MemoryStore? { model.memory.shown }
+    @State private var sending: MemoryPublication?
+    private var store: MemorySource? { model.memory.shown }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 TextField("Поиск заметок", text: $model.memory.query, prompt: Text("Поиск по заметкам хранилища")).textFieldStyle(.roundedBorder).frame(maxWidth: 420)
-                if stores.count > 1 {
-                    Picker("Хранилище", selection: Binding(get: { store?.name ?? "" }, set: { model.chooseMemoryStore($0) })) { ForEach(stores) { Text($0.name).tag($0.name) } }.fixedSize()
+                if model.memory.sources.count > 1 {
+                    Picker("Хранилище", selection: Binding(get: { store?.name ?? "" }, set: { model.chooseMemoryStore($0) })) { ForEach(model.memory.sources) { Text($0.team ? "\($0.name) (командное)" : $0.name).tag($0.name) } }.fixedSize()
                 }
                 Spacer()
                 if let store { Text("Заметок: \(store.notes)").font(.callout).foregroundStyle(.secondary) }
@@ -81,12 +81,15 @@ struct MemoryNotes: View {
             if !Task.isCancelled { await model.loadMemoryNotes() }
         }
         .sheet(item: $opened) { note in if let store { MemoryNoteSheet(note: note, store: store.name) } }
+        .sheet(item: $sending) { MemoryPublicationSheet(publication: $0) }
         .memoryNoteRemoval($removing, store: store?.name)
     }
     @ViewBuilder private var list: some View {
         if let notes = model.memory.notes {
             if notes.isEmpty {
-                if model.memory.words.isEmpty {
+                if model.memory.words.isEmpty, store?.team == true {
+                    ContentUnavailableView("Заметок пока нет", systemImage: "person.2", description: Text("Они появятся после синхронизации или когда вы опубликуете личную заметку."))
+                } else if model.memory.words.isEmpty {
                     ContentUnavailableView("Заметок пока нет", systemImage: "note.text", description: Text(model.memory.status?.enabled == true ? "Их сохранят Claude Code и Codex, запущенные через AgentProxy." : "Память выключена. После включения заметки сохранят агенты, запущенные через AgentProxy."))
                 } else {
                     ContentUnavailableView("Ничего не найдено", systemImage: "magnifyingglass", description: Text("Поиск учитывает формы слов, но не синонимы и не перевод."))
@@ -95,8 +98,12 @@ struct MemoryNotes: View {
                 List {
                     ForEach(notes) { note in
                         Button { opened = note } label: { row(note) }.buttonStyle(.plain)
-                            .accessibilityLabel("\(note.title), \(note.author), \(note.date)").accessibilityHint("Открывает заметку")
-                            .contextMenu { Button("Открыть") { opened = note }; Button("Удалить…", role: .destructive) { removing = note } }
+                            .accessibilityLabel("\(note.title), \(note.byline), \(note.date)").accessibilityHint("Открывает заметку")
+                            .contextMenu {
+                                Button("Открыть") { opened = note }
+                                if let store, let sending = model.memoryPublication(note, store: store.name) { Button(sending.retract ? "Убрать из хранилища…" : "Опубликовать…") { self.sending = sending } }
+                                if store?.team != true { Button("Удалить…", role: .destructive) { removing = note } }
+                            }
                     }
                     if model.memory.more { Button("Показать ещё") { Task { await model.loadMemoryNotes(more: true) } } }
                 }.listStyle(.inset)
@@ -109,7 +116,7 @@ struct MemoryNotes: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(note.title).font(.headline).lineLimit(2)
             if let text = note.text, !text.isEmpty { Text(text.replacingOccurrences(of: "\n", with: " ")).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
-            Text("\(note.author) · \(note.date) · \(note.project)").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(note.project)
+            Text("\(note.byline) · \(note.date)\(store?.team == true ? " · \(store?.name ?? "")" : "") · \(note.project)").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(note.project)
         }.padding(.vertical, 5).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
     }
 }
@@ -140,21 +147,26 @@ struct MemoryNoteSheet: View {
     let store: String
     @State private var failure: String?
     @State private var removing: MemoryNote?
+    @State private var sending: MemoryPublication?
+    private var team: Bool { model.memoryTeams.contains { $0.name == store } }
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(note.title).font(.title2.weight(.bold)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).accessibilityAddTraits(.isHeader)
-            Text("\(note.author) · \(note.date)").font(.callout).foregroundStyle(.secondary)
+            Text("\(note.byline) · \(note.date)").font(.callout).foregroundStyle(.secondary)
             ScrollView { Text(note.text ?? "").textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
             if let words = note.keywords, !words.isEmpty { Text("Слова для поиска: \(words.joined(separator: ", "))").font(.callout).foregroundStyle(.secondary).textSelection(.enabled) }
+            if team { Text("Командное хранилище: \(store)").font(.callout).foregroundStyle(.secondary) }
             Text("Проект: \(note.project)").font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             if let failure = failure ?? model.error { Text(failure).font(.callout).foregroundStyle(.red).textSelection(.enabled) }
             HStack {
-                Button("Удалить…", role: .destructive) { removing = note }.disabled(model.busy)
+                if let sending = model.memoryPublication(note, store: store) { Button(sending.retract ? "Убрать из хранилища…" : "Опубликовать…") { self.sending = sending } }
+                if !team { Button("Удалить…", role: .destructive) { removing = note }.disabled(model.busy) }
                 Spacer()
                 Button("Закрыть") { dismiss() }.keyboardShortcut(.cancelAction)
             }
         }.padding(24).frame(width: 560, height: 480)
             .task { do { note = try await model.openMemoryNote(note.id, store: store) } catch { failure = error.localizedDescription } }
+            .sheet(item: $sending) { sending in MemoryPublicationSheet(publication: sending) { if sending.retract { dismiss() } } }
             .memoryNoteRemoval($removing, store: store) { dismiss() }
     }
 }
@@ -167,6 +179,7 @@ struct MemorySettings: View {
     @State private var picking = false
     @State private var target = ""
     @State private var removing: MemoryStore?
+    @State private var connecting = false
     var body: some View {
         if let status = model.memory.status { form(status) }
     }
@@ -185,7 +198,14 @@ struct MemorySettings: View {
                     TextField("Новое хранилище", text: $name, prompt: Text("Например, work")).onSubmit(add)
                     Button("Создать", action: add).disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
-            } footer: { footnote("Поиск и подсказки не выходят за хранилище. Отдельное хранилище нужно, чтобы рабочие заметки не попадали в личные проекты.") }
+            } footer: { memoryFootnote("Поиск и подсказки не выходят за хранилище. Отдельное хранилище нужно, чтобы рабочие заметки не попадали в личные проекты.") }
+            if model.memoryTeamSupported, !status.stores.isEmpty {
+                ForEach(model.memoryTeams) { MemoryTeamSection(team: $0) }
+                Section {
+                    Button("Подключить командное хранилище…") { connecting = true }
+                } footer: { memoryFootnote("Это закрытый репозиторий Git с заметками команды. Сами заметки туда не уходят: каждую вы публикуете отдельно, посмотрев файл.") }
+                MemoryWordsSection(words: status.words ?? [])
+            }
             if !status.errors.isEmpty {
                 Section("Последние ошибки") {
                     ForEach(status.errors.reversed(), id: \.self) { error in
@@ -195,6 +215,7 @@ struct MemorySettings: View {
             }
         }
         .formStyle(.grouped).disabled(model.busy || !model.running)
+        .sheet(isPresented: $connecting) { MemoryTeamSheet() }
         .sheet(item: $writing) { MemoryWriterSheet(store: $0.store, saved: $0.saved, common: status.writer) }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { result in
             switch result {
@@ -232,7 +253,7 @@ struct MemorySettings: View {
                 LabeledContent("Сейчас") { Text(w.running == true ? "Обрабатывает сессию, в очереди: \(w.waiting ?? 0)" : "Ждёт конца сессии") }
             }
             Button("Изменить…") { writing = Writing(store: nil, saved: w) }
-        } header: { Text("Заметки пишет") } footer: { footnote("По умолчанию заметки пишет сам рабочий агент. Отдельный агент запускается один раз после сессии и расходует лимиты подписки.") }
+        } header: { Text("Заметки пишет") } footer: { memoryFootnote("По умолчанию заметки пишет сам рабочий агент. Отдельный агент запускается один раз после сессии и расходует лимиты подписки.") }
         if let recent = w.recent, !recent.isEmpty {
             Section("Последние сессии") {
                 ForEach(Array(recent.prefix(5).enumerated()), id: \.offset) { _, event in
@@ -265,7 +286,7 @@ struct MemorySettings: View {
                 }
             }
         } header: { Text("Хранилище «\(store.name)»") } footer: {
-            if store.default { footnote("Сюда попадают заметки проектов из папок без привязки. Чтобы удалить это хранилище, сначала сделайте основным другое.") }
+            if store.default { memoryFootnote("Сюда попадают заметки проектов из папок без привязки. Чтобы удалить это хранилище, сначала сделайте основным другое.") }
         }
     }
 }
@@ -309,7 +330,7 @@ struct MemoryWriterSheet: View {
                         }.pickerStyle(.radioGroup)
                         TextField("Модель", text: $draft.model, prompt: Text(draft.agent == "claude" ? "haiku" : "Модель Codex по умолчанию"))
                         TextField("Запусков в день", value: $draft.limit, format: .number.grouping(.never))
-                    } footer: { footnote(draft.all ? "Сюда входят и сессии со своим адресом, ключом или профилем провайдера." : "Заметки об остальных сессиях пишет сам рабочий агент.") }
+                    } footer: { memoryFootnote(draft.all ? "Сюда входят и сессии со своим адресом, ключом или профилем провайдера." : "Заметки об остальных сессиях пишет сам рабочий агент.") }
                 }
                 if used.separate {
                     Section("Что уйдёт в \(memoryProvider(used.agent))") {

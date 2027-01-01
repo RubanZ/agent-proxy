@@ -60,6 +60,7 @@ struct Snapshot: Codable, Sendable {
     var protocolVersion: Int?
     var addonVersion: Int?
     var memoryVersion: Int?
+    var memoryTeamVersion: Int?
     var coreVersion: String?
     var running: Bool
     var config: Configuration
@@ -92,6 +93,8 @@ struct CLIBridge: Sendable {
     func limit(for arguments: [String]) -> TimeInterval {
         if let timeout { return timeout }
         if arguments.first == "addon", ["install", "update"].contains(arguments.dropFirst().first) { return 330 }
+        // The CLI itself waits for Git up to 4 minutes.
+        if arguments.first == "memory", ["team", "publish", "retract", "words"].contains(arguments.dropFirst().first) { return 270 }
         return ["secret", "profile-save", "addon"].contains(arguments.first) ? 60 : 15
     }
     private func run(_ arguments: [String], input: Data?) throws -> Data {

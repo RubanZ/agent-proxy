@@ -40,6 +40,9 @@ struct MemoryStatus: Codable, Equatable, Sendable {
     var error: String?
     var writer: MemoryWriter
     var errors: [AddonFailure]
+    // Absent in the answers of an older service.
+    var teams: [MemoryTeam]?
+    var words: [String]?
 }
 struct MemoryNote: Codable, Identifiable, Equatable, Hashable, Sendable {
     var id: String
@@ -49,7 +52,13 @@ struct MemoryNote: Codable, Identifiable, Equatable, Hashable, Sendable {
     var keywords: [String]?
     var agent: String
     var created: String
-    var author: String {
+    var author: String? // who published it, only in a team store
+    var store: String?
+    var byline: String {
+        if let author, !author.isEmpty { return agent == "user" ? author : "\(author) · \(writer)" }
+        return writer
+    }
+    private var writer: String {
         switch agent {
         case "user": "Вы"
         case "claude-writer": "Отдельный агент, Claude Code"
@@ -90,8 +99,17 @@ struct MemoryWriterDraft: Equatable {
 }
 func memoryProvider(_ agent: String) -> String { agent == "claude" ? "Anthropic" : "OpenAI" }
 
+/// What the list of notes shows: a personal store or one of the team.
+struct MemorySource: Equatable, Identifiable {
+    var name: String
+    var notes: Int
+    var error: String?
+    var team = false
+    var id: String { name }
+}
 struct MemoryState: Equatable {
     static let page = 50
+    var work: [String: String] = [:] // long operations of team stores
     var status: MemoryStatus?
     var failure: String?
     var store: String?
@@ -100,7 +118,10 @@ struct MemoryState: Equatable {
     var notesFailure: String?
     var more = false
     /// The chosen store, or the default one when it is gone.
-    var shown: MemoryStore? { status?.stores.first { $0.name == store } ?? status?.stores.first(where: \.default) ?? status?.stores.first }
+    var shown: MemorySource? { sources.first { $0.name == store } ?? sources.first { $0.name == status?.stores.first(where: \.default)?.name } ?? sources.first }
+    var sources: [MemorySource] {
+        (status?.stores ?? []).map { MemorySource(name: $0.name, notes: $0.notes, error: $0.error) } + (status?.teams ?? []).map { MemorySource(name: $0.name, notes: $0.notes, team: true) }
+    }
     /// Leading dashes would be read as a flag and mean nothing for the search.
     var words: String { String(query.trimmingCharacters(in: .whitespacesAndNewlines).drop { $0 == "-" }) }
 }
@@ -120,13 +141,15 @@ extension AppModel {
             if load == memoryLoads, !Task.isCancelled, memory.failure != error.localizedDescription { memory.failure = error.localizedDescription }
         }
     }
-    private func showMemory(_ status: MemoryStatus) {
+    private func showMemory(_ answer: MemoryStatus) {
+        var status = answer
+        if !memoryTeamSupported { status.teams = nil; status.words = nil }
         if memory.status != status { memory.status = status }
         if memory.failure != nil { memory.failure = nil }
     }
     private func memoryCall(_ arguments: [String]) async throws -> Data {
         do { return try await bridge.call(["memory"] + arguments) }
-        catch { throw CLIError(message: addonMessage(error.localizedDescription)) }
+        catch { throw CLIError(message: helperMessage(error.localizedDescription)) }
     }
     private func memoryStatus(_ arguments: [String]) async throws -> MemoryStatus {
         try JSONDecoder().decode(MemoryStatus.self, from: await memoryCall(arguments))
@@ -134,7 +157,9 @@ extension AppModel {
     /// Commands that change settings answer with the new state.
     func changeMemory(_ arguments: [String]) async throws {
         memoryLoads += 1 // an older answer must not replace this one
-        showMemory(try await memoryStatus(arguments))
+        let status = try await memoryStatus(arguments)
+        memoryLoads += 1 // neither may one asked during a long command
+        showMemory(status)
     }
     func setMemoryEnabled(_ on: Bool) async { await action { try await self.changeMemory([on ? "enable" : "disable"]) } }
     func saveMemoryWriter(_ draft: MemoryWriterDraft, store: String?) async throws {
