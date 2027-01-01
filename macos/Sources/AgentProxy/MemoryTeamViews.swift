@@ -161,7 +161,7 @@ struct MemoryPublicationSheet: View {
         VStack(alignment: .leading, spacing: 0) {
             Text(title).font(.title2.weight(.bold)).padding([.horizontal, .top], 24).accessibilityAddTraits(.isHeader)
             Form { if publication.phase == .sent { sent } else { review } }.formStyle(.grouped)
-            if let failure = publication.failure, publication.phase != .unknown {
+            if let failure = publication.failure, publication.phase != .unknown, publication.draft != nil {
                 Text(failure).font(.callout).foregroundStyle(.red).textSelection(.enabled).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 24).padding(.bottom, 10)
             }
             buttons.padding([.horizontal, .bottom], 24).padding(.top, 8)
@@ -208,6 +208,12 @@ struct MemoryPublicationSheet: View {
         }
         if let draft = publication.draft { content(draft) }
         else if publication.phase == .loading { HStack(spacing: 10) { ProgressView().controlSize(.small); Text("Готовим файл и проверяем его…") }.accessibilityElement(children: .combine) }
+        else if let failure = publication.failure {
+            Section("Файл не подготовлен") {
+                Label(failure, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                Text("\(publication.doubt == nil ? "Ничего не отправлено. " : "")Устраните причину и нажмите «Проверить ещё раз».")
+            }
+        }
     }
     @ViewBuilder private func content(_ draft: MemoryDraft) -> some View {
         let blocks = draft.findings.filter(\.blocks)
