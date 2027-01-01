@@ -24,6 +24,7 @@ type record struct {
 	Hooks map[string]string `json:"hooks"`
 	MCP   map[string]string `json:"mcp"`
 	Files string            `json:"files"`
+	Run   string            `json:"run"`
 }
 
 func check(e error) {
@@ -202,6 +203,12 @@ func agent(args []string) {
 		if a == "--plugin-dir" {
 			claude(&r, args[i+1], event)
 		}
+	}
+	// A command that the agent runs in its own shell.
+	if raw := os.Getenv("FAKE_RUN"); raw != "" {
+		var command []string
+		check(json.Unmarshal([]byte(raw), &command))
+		r.Run = run(exec.Command(command[0], command[1:]...), "")
 	}
 	// A background hook outlives the event, not the session.
 	for i := 0; os.Getenv("FAKE_WAIT") != "" && i < 200; i++ {

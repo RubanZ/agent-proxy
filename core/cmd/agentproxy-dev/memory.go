@@ -12,8 +12,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const memoryHelp = `Память — общие заметки Claude Code и Codex на этом компьютере. По умолчанию выключена.
@@ -41,11 +43,27 @@ const memoryHelp = `Память — общие заметки Claude Code и Co
   memory writer off [--store <имя>] заметки пишет рабочий агент
   memory writer reset --store <имя> вернуть хранилище к общим настройкам
 
+  memory team add <имя> <адрес> [--branch <ветка>]
+                                    командное хранилище в закрытом репозитории Git
+  memory team allow | deny <имя> [<адрес проекта>]
+                                    какие проекты публикуют в него и читают его;
+                                    без адреса — проект текущей папки
+  memory team sync [<имя>]          обновить копию сейчас
+  memory team remove <имя>          стереть копию на этом компьютере, не репозиторий
+  memory publish <ID> --store <команда> [--replaces <ID>]
+                                    показать файл и проверки; ничего не отправляет
+  memory publish <ID> --store <команда> --confirm <хеш> [--accept-warnings]
+                                    отправить именно этот файл; в сессии агента запрещено
+  memory retract <ID> --store <команда> [--confirm <хеш>] [--accept-warnings]
+                                    убрать заметку из командного хранилища, тоже в два шага
+  memory words add | remove <слово> слова, о которых предупреждать перед отправкой
+
 list, search и add работают с проектом текущей папки. Другой проект — --project <папка>,
 всё хранилище — --store <имя> (для list и search). Вывод — JSON.
 Включение действует со следующего запуска агента, выключение — сразу.`
 
 const memoryVersion = 1
+const memoryTeamVersion = 1
 
 type memoryRequest struct {
 	Action  string                 `json:"action"`
@@ -60,6 +78,11 @@ type memoryRequest struct {
 	All     bool                   `json:"all,omitempty"`
 	Force   bool                   `json:"force,omitempty"`
 	Writer  *memory.WriterSettings `json:"writer,omitempty"`
+	URL     string                 `json:"url,omitempty"`
+	Branch  string                 `json:"branch,omitempty"`
+	Word    string                 `json:"word,omitempty"`
+
+	Publication *memory.Publication `json:"publication,omitempty"`
 }
 type memoryStatus struct {
 	memory.Status
@@ -72,6 +95,7 @@ func (s *Service) memory() *memory.Manager {
 		s.memoryStore = memory.Open(s.store.Directory())
 		s.memoryStore.Report = func(text string) { s.addons().Report(addon.MemoryID, text) }
 		s.memoryStore.StartWriter(s.runWriter)
+		s.memoryStore.StartSync()
 	})
 	return s.memoryStore
 }
@@ -130,6 +154,22 @@ func (s *Service) handleMemory(w http.ResponseWriter, r *http.Request) {
 		out, e = m.Add(ctx, req.Store, req.Project, req.Note)
 	case "remove":
 		e = m.Delete(ctx, req.Store, req.ID)
+	case "team-add":
+		e = m.AddTeam(ctx, req.Store, req.URL, req.Branch)
+	case "team-remove":
+		e = m.RemoveTeam(req.Store)
+	case "team-allow", "team-deny":
+		e = m.Allow(req.Store, req.Project.Key, req.Action == "team-allow")
+	case "team-sync":
+		e = m.Sync(ctx, req.Store)
+	case "words-add", "words-remove":
+		e = m.Words(req.Word, req.Action == "words-add")
+	case "publish", "retract":
+		if req.Publication == nil {
+			fail(w, errors.New("неверный запрос памяти"))
+			return
+		}
+		out, e = m.Publish(ctx, *req.Publication)
 	default:
 		e = errors.New("неизвестное действие с памятью")
 	}
@@ -138,7 +178,8 @@ func (s *Service) handleMemory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch req.Action {
-	case "status", "enable", "disable", "store-add", "store-default", "store-remove", "folder-bind", "folder-unbind", "writer-on", "writer-off", "writer-reset":
+	case "status", "enable", "disable", "store-add", "store-default", "store-remove", "folder-bind", "folder-unbind", "writer-on", "writer-off", "writer-reset",
+		"team-add", "team-remove", "team-allow", "team-deny", "team-sync", "words-add", "words-remove":
 		out = memoryStatus{m.Status(ctx), append([]addon.Failure{}, s.addons().Failures(addon.MemoryID)...)}
 	}
 	writeJSON(w, out)
@@ -151,14 +192,18 @@ func memoryCommand(dir string, args []string, in io.Reader, out io.Writer) error
 	}
 	req := memoryRequest{Action: args[0]}
 	args = args[1:]
-	if (req.Action == "store" || req.Action == "folder" || req.Action == "writer") && len(args) > 0 {
+	if slices.Contains([]string{"store", "folder", "writer", "team", "words"}, req.Action) && len(args) > 0 {
 		req.Action += "-" + args[0]
 		args = args[1:]
 	}
 	scope := []string{"--project", "--store"}
 	allowed := map[string][]string{"list": append(scope, "--limit", "--offset"), "search": append(scope, "--limit"),
 		"add": append(scope, "--title", "--keywords", "--replaces"), "show": {"--store"}, "remove": {"--store"},
-		"writer-on": {"--store", "--agent", "--model", "--limit", "--sessions"}, "writer-off": {"--store"}, "writer-reset": {"--store"}}[req.Action]
+		"writer-on": {"--store", "--agent", "--model", "--limit", "--sessions"}, "writer-off": {"--store"}, "writer-reset": {"--store"},
+		"team-add": {"--branch"}, "team-allow": {"--project"}, "team-deny": {"--project"},
+		"publish": {"--store", "--replaces", "--confirm"}, "retract": {"--store", "--confirm"}}[req.Action]
+	sending := req.Action == "publish" || req.Action == "retract"
+	accept := false
 	var plain []string
 	for _, a := range args { // switches without a value
 		switch {
@@ -166,6 +211,8 @@ func memoryCommand(dir string, args []string, in io.Reader, out io.Writer) error
 			req.All = true
 		case a == "--force" && req.Action == "store-remove":
 			req.Force = true
+		case a == "--accept-warnings" && sending:
+			accept = true
 		default:
 			plain = append(plain, a)
 		}
@@ -180,8 +227,10 @@ func memoryCommand(dir string, args []string, in io.Reader, out io.Writer) error
 		}
 		return ""
 	}
-	want := map[string]int{"status": 0, "enable": 0, "disable": 0, "store-add": 1, "store-default": 1, "store-remove": 1, "folder-bind": 2, "folder-unbind": 1, "list": 0, "search": 1, "show": 1, "add": 0, "remove": 1, "writer-on": 0, "writer-off": 0, "writer-reset": 0}
-	if n, ok := want[req.Action]; !ok || n != len(rest) {
+	want := map[string]int{"status": 0, "enable": 0, "disable": 0, "store-add": 1, "store-default": 1, "store-remove": 1, "folder-bind": 2, "folder-unbind": 1, "list": 0, "search": 1, "show": 1, "add": 0, "remove": 1, "writer-on": 0, "writer-off": 0, "writer-reset": 0,
+		"team-add": 2, "team-remove": 1, "team-allow": 1, "team-deny": 1, "team-sync": 0, "words-add": 1, "words-remove": 1, "publish": 1, "retract": 1}
+	optional := map[string]int{"team-allow": 1, "team-deny": 1, "team-sync": 1}[req.Action]
+	if n, ok := want[req.Action]; !ok || len(rest) < n || len(rest) > n+optional {
 		return errors.New("неверная команда; выполните memory help")
 	}
 	req.Store = last("--store")
@@ -214,8 +263,35 @@ func memoryCommand(dir string, args []string, in io.Reader, out io.Writer) error
 		if req.Store == "" {
 			return errors.New("укажите хранилище: --store <имя>")
 		}
-	case "store-add", "store-default", "store-remove":
+	case "store-add", "store-default", "store-remove", "team-remove":
 		req.Store = rest[0]
+	case "team-add":
+		req.Store, req.URL, req.Branch = rest[0], rest[1], last("--branch")
+	case "team-allow", "team-deny":
+		req.Store = rest[0]
+		if len(rest) == 2 {
+			req.Project.Key = rest[1]
+		}
+	case "team-sync":
+		if len(rest) == 1 {
+			req.Store = rest[0]
+		}
+	case "words-add", "words-remove":
+		req.Word = rest[0]
+	case "publish", "retract":
+		if req.Store == "" {
+			return errors.New("укажите командное хранилище: --store <имя>")
+		}
+		if _, confirm := flags["--confirm"]; confirm {
+			if last("--confirm") == "" {
+				return errors.New("параметру --confirm нужен хеш, который показала команда без него")
+			}
+			// Only an honest agent stops here: without Sandbox it can run Git itself.
+			if os.Getenv("AGENTPROXY_DEV_MANAGED") != "" {
+				return errors.New("в сессии агента отправка запрещена: посмотрите файл и подтвердите его сами в обычном терминале")
+			}
+		}
+		req.Publication = &memory.Publication{Store: req.Store, ID: rest[0], Replaces: last("--replaces"), Retract: req.Action == "retract", Hash: last("--confirm"), Accept: accept}
 	case "folder-bind", "folder-unbind":
 		if req.Folder, e = filepath.Abs(rest[0]); e != nil {
 			return e
@@ -243,7 +319,8 @@ func memoryCommand(dir string, args []string, in io.Reader, out io.Writer) error
 			req.Note.Keywords = strings.Split(v, ",")
 		}
 	}
-	if req.Action == "add" || (req.Action == "list" || req.Action == "search") && (req.Store == "" || last("--project") != "") {
+	byFolder := req.Action == "add" || (req.Action == "team-allow" || req.Action == "team-deny") && req.Project.Key == ""
+	if byFolder || (req.Action == "list" || req.Action == "search") && (req.Store == "" || last("--project") != "") {
 		folder := last("--project")
 		if folder == "" {
 			folder = "."
@@ -258,21 +335,38 @@ func memoryCommand(dir string, args []string, in io.Reader, out io.Writer) error
 	if e = start(dir); e != nil {
 		return e
 	}
-	var v struct {
-		MemoryVersion int `json:"memoryVersion"`
-	}
+	var v struct{ MemoryVersion, MemoryTeamVersion int }
 	if e = request(dir, "GET", "/status", nil, &v); e != nil {
 		return e
 	}
 	if v.MemoryVersion != memoryVersion {
 		return errors.New("работает старое ядро без памяти; завершите свои сессии и перезапустите ядро вручную")
 	}
+	team := sending || strings.HasPrefix(req.Action, "team-") || strings.HasPrefix(req.Action, "words-")
+	if team && v.MemoryTeamVersion != memoryTeamVersion {
+		return errors.New("работает старое ядро без командной памяти; завершите свои сессии и перезапустите ядро вручную")
+	}
+	limit := 10 * time.Second
+	if team { // longer than the limits of the service for Git
+		limit = 4 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
 	raw, _ := json.Marshal(req)
 	var reply json.RawMessage
-	if e = request(dir, "POST", "/memory", bytes.NewReader(raw), &reply); e != nil {
+	if e = requestContext(ctx, dir, "POST", "/memory", bytes.NewReader(raw), &reply, false); e != nil {
+		if e == errNoCore && sending && req.Publication.Hash != "" {
+			return errors.New("неизвестно, ушла ли заметка: ядро не ответило. Повторите ту же команду: второй копии не будет")
+		}
 		return e
 	}
 	_, e = fmt.Fprintf(out, "%s\n", reply)
+	if info, wrong := os.Stderr.Stat(); sending && wrong == nil && info.Mode()&os.ModeCharDevice != 0 {
+		// In a terminal the person also sees the file as it is, not as a JSON string.
+		var d memory.Draft
+		json.Unmarshal(reply, &d)
+		fmt.Fprintf(os.Stderr, "\n%s", d.File)
+	}
 	return e
 }
 

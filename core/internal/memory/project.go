@@ -22,7 +22,8 @@ type Project struct {
 	Custom bool `json:"custom,omitempty"`
 }
 
-func git(ctx context.Context, dir string, args ...string) (string, error) {
+// folderGit asks Git about the working copy of the user.
+func folderGit(ctx context.Context, dir string, args ...string) (string, error) {
 	c := exec.CommandContext(ctx, "git", args...)
 	c.Dir = dir
 	c.WaitDelay = 100 * time.Millisecond
@@ -40,7 +41,7 @@ func git(ctx context.Context, dir string, args ...string) (string, error) {
 func Head(dir string) string {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	commit, e := git(ctx, dir, "rev-parse", "--verify", "-q", "HEAD")
+	commit, e := folderGit(ctx, dir, "rev-parse", "--verify", "-q", "HEAD")
 	if e != nil {
 		return ""
 	}
@@ -71,7 +72,7 @@ func Identify(ctx context.Context, dir string) (Project, error) {
 	if !inside {
 		return p, nil
 	}
-	common, e := git(ctx, dir, "rev-parse", "--git-common-dir")
+	common, e := folderGit(ctx, dir, "rev-parse", "--git-common-dir")
 	if e != nil {
 		// Falling back to the folder would split the notes of one project.
 		return Project{}, errors.New("git не смог прочитать репозиторий проекта")
@@ -84,7 +85,7 @@ func Identify(ctx context.Context, dir string) (Project, error) {
 	}
 	p.Root = strings.TrimSuffix(common, string(filepath.Separator)+".git")
 	p.Key = "folder:" + filepath.ToSlash(p.Root)
-	remotes, e := git(ctx, dir, "remote")
+	remotes, e := folderGit(ctx, dir, "remote")
 	if e != nil {
 		return Project{}, errors.New("git не смог прочитать адрес репозитория")
 	}
@@ -98,7 +99,7 @@ func Identify(ctx context.Context, dir string) (Project, error) {
 			name = n
 		}
 	}
-	address, e := git(ctx, dir, "remote", "get-url", name)
+	address, e := folderGit(ctx, dir, "remote", "get-url", name)
 	if e != nil {
 		return Project{}, errors.New("git не смог прочитать адрес репозитория")
 	}
@@ -110,33 +111,33 @@ func Identify(ctx context.Context, dir string) (Project, error) {
 
 var scp = regexp.MustCompile(`^(?:[^@/\\:]+@)?([A-Za-z0-9._-]{2,}):(.+)$`)
 
-// repository reduces SSH and HTTPS addresses to host/path without credentials. An
-// empty result means a local repository. Ports differ between the two protocols of
-// one server, and letter case rarely matters, so both are ignored.
-func repository(ctx context.Context, address string) string {
-	var host, path string
-	ssh := false
+// sshHost resolves a name from the user's SSH settings, often one per account.
+func sshHost(ctx context.Context, host string) string {
+	c := exec.CommandContext(ctx, "ssh", "-G", "--", host)
+	c.WaitDelay = 100 * time.Millisecond
+	out, _ := c.Output()
+	for _, line := range strings.Split(string(out), "\n") {
+		if real, ok := strings.CutPrefix(strings.TrimSpace(line), "hostname "); ok {
+			host = real
+		}
+	}
+	return host
+}
+
+// locate finds the server and the path in an address. Names that only SSH uses are
+// replaced with those of the website.
+func locate(ctx context.Context, address string) (host, path string, ssh bool) {
 	if u, e := url.Parse(address); e == nil && u.Host != "" && u.Scheme != "file" {
 		host, path, ssh = u.Hostname(), u.Path, strings.Contains(u.Scheme, "ssh")
 	} else if m := scp.FindStringSubmatch(address); m != nil && !strings.Contains(address, "://") {
 		host, path, ssh = m[1], m[2], true
 	} else {
-		return ""
+		return "", "", false
 	}
 	if ssh && !strings.Contains(host, ".") {
-		// A name from the user's SSH settings, often one per account.
-		c := exec.CommandContext(ctx, "ssh", "-G", "--", host)
-		c.WaitDelay = 100 * time.Millisecond
-		out, _ := c.Output()
-		for _, line := range strings.Split(string(out), "\n") {
-			if real, ok := strings.CutPrefix(strings.TrimSpace(line), "hostname "); ok {
-				host = real
-			}
-		}
+		host = sshHost(ctx, host)
 	}
-	host, path = strings.ToLower(host), strings.ToLower(strings.Trim(path, "/"))
-	path = strings.TrimSuffix(path, ".git")
-	switch host {
+	switch host = strings.ToLower(host); host {
 	case "ssh.github.com":
 		host = "github.com"
 	case "altssh.gitlab.com":
@@ -144,9 +145,19 @@ func repository(ctx context.Context, address string) string {
 	case "altssh.bitbucket.org":
 		host = "bitbucket.org"
 	case "ssh.dev.azure.com":
-		host, path = "dev.azure.com", strings.TrimPrefix(path, "v3/")
-	case "dev.azure.com":
-		path = strings.Replace(path, "/_git/", "/", 1)
+		host = "dev.azure.com"
+	}
+	return host, strings.Trim(path, "/"), ssh
+}
+
+// repository reduces SSH and HTTPS addresses to host/path without credentials. An
+// empty result means a local repository. Ports differ between the two protocols of
+// one server, and letter case rarely matters, so both are ignored.
+func repository(ctx context.Context, address string) string {
+	host, path, ssh := locate(ctx, address)
+	path = strings.TrimSuffix(strings.ToLower(path), ".git")
+	if host == "dev.azure.com" {
+		path = strings.Replace(strings.TrimPrefix(path, "v3/"), "/_git/", "/", 1)
 	}
 	if !ssh {
 		path = strings.TrimPrefix(path, "scm/") // Bitbucket Server
