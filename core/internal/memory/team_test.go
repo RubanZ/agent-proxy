@@ -35,7 +35,7 @@ func newRemote(t *testing.T) remote {
 func identity(t *testing.T, name string) {
 	t.Helper()
 	config := filepath.Join(t.TempDir(), "gitconfig")
-	ok(t, os.WriteFile(config, []byte("[user]\n\tname = "+name+"\n\temail = someone@example.org\n[commit]\n\tgpgSign = true\n[push]\n\tgpgSign = true\n"), 0600))
+	ok(t, os.WriteFile(config, []byte("[user]\n\tname = "+name+"\n\temail = someone@example.org\n[commit]\n\tgpgSign = true\n[push]\n\tgpgSign = true\n\tpushOption = personal\n"), 0600))
 	t.Setenv("GIT_CONFIG_GLOBAL", config)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 }
@@ -646,7 +646,7 @@ func TestHungRepositoryDelaysNothing(t *testing.T) {
 	m := colleague(t, r)
 	sync1(t, m)
 	config := filepath.Join(t.TempDir(), "silent")
-	ok(t, os.WriteFile(config, []byte("[remote \"team\"]\n\tuploadpack = sleep 60 && git-upload-pack\n"), 0600))
+	ok(t, os.WriteFile(config, []byte("[remote \""+filepath.Base(filepath.Dir(team(t, m).Path))+"\"]\n\tuploadpack = sleep 60 && git-upload-pack\n"), 0600))
 	t.Setenv("GIT_CONFIG_GLOBAL", config)
 
 	started := time.Now()

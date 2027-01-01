@@ -207,6 +207,9 @@ func (m *Manager) AddStore(name string) error {
 	if !storeName.MatchString(name) {
 		return errStoreName
 	}
+	if e := (teamEntry{storeEntry: storeEntry{Name: name}}).check(); e != nil {
+		return e
+	}
 	return m.change(func(s *settings) error {
 		if e := s.free(name, ""); e != nil {
 			return e
@@ -442,8 +445,9 @@ func byScore(a, b Note) int { return cmp.Compare(b.score, a.score) }
 func byDate(a, b Note) int  { return cmp.Compare(b.Created, a.Created) }
 
 // gather asks the stores at once and merges what came in time: a slow or broken store must
-// not hide the notes of the others. The error means that no store has answered.
-func (m *Manager) gather(ctx context.Context, stores []storeEntry, limit int, order func(a, b Note) int, ask func(context.Context, *database) ([]Note, error)) ([]Note, error) {
+// not hide the notes of the others. The error means that no store has answered. Replaced
+// notes stay only if all are asked for.
+func (m *Manager) gather(ctx context.Context, stores []storeEntry, limit int, all bool, order func(a, b Note) int, ask func(context.Context, *database) ([]Note, error)) ([]Note, error) {
 	type answer struct {
 		store int
 		notes []Note
@@ -457,7 +461,7 @@ func (m *Manager) gather(ctx context.Context, stores []storeEntry, limit int, or
 			answers <- a
 		}()
 	}
-	all := make([][]Note, len(stores))
+	found := make([][]Note, len(stores))
 	var failed error
 	answered := 0
 wait:
@@ -472,7 +476,7 @@ wait:
 			for i := range a.notes {
 				a.notes[i].Store = stores[a.store].Name
 			}
-			all[a.store] = a.notes
+			found[a.store] = a.notes
 		case <-ctx.Done(): // SQLite may still wait for a lock; the agent must not
 			failed = errors.New("хранилище не ответило вовремя")
 			break wait
@@ -482,37 +486,51 @@ wait:
 		return nil, failed
 	}
 	if len(stores) == 1 {
-		return all[0], nil
+		return found[0], nil
 	}
-	// A published note is in two stores; the personal copy comes first. A note replaced in
-	// one of them is outdated in the other as well.
-	out, seen := []Note{}, map[string]bool{}
-	for _, notes := range all {
+	// A published note is in two stores. The personal copy comes first, but a removed one does
+	// not hide a copy that is still there. An ID belongs to its project: under another one it
+	// is another note, whoever made it.
+	type key struct{ project, id string }
+	out, seen, ids := []Note{}, map[key]int{}, []any{}
+	for _, notes := range found {
 		for _, n := range notes {
-			if !seen[n.ID] {
-				seen[n.ID] = true
-				out = append(out, n)
+			i, known := seen[key{n.Project, n.ID}]
+			if !known {
+				seen[key{n.Project, n.ID}] = len(out)
+				out, ids = append(out, n), append(ids, n.ID)
+			} else if out[i].Deleted != "" && n.Deleted == "" {
+				out[i] = n
 			}
 		}
 	}
-	outdated := map[string]bool{}
+	// A note replaced in one of the stores is outdated in the others as well.
 	for i, s := range stores {
-		if all[i] == nil || len(out) == 0 {
+		if found[i] == nil || len(out) == 0 {
 			continue
 		}
 		m.use(s.File, func(d *database) error {
-			args := make([]any, len(out))
-			for i, n := range out {
-				args[i] = n.ID
+			rows, e := d.sql.QueryContext(ctx, "SELECT project,id,superseded_by FROM notes WHERE superseded_by<>'' AND deleted='' AND id IN (?"+strings.Repeat(",?", len(ids)-1)+")", ids...)
+			if e != nil {
+				return e
 			}
-			ids, e := column(d.sql.QueryContext(ctx, "SELECT id FROM notes WHERE superseded_by<>'' AND deleted='' AND id IN (?"+strings.Repeat(",?", len(args)-1)+")", args...))
-			for _, id := range ids {
-				outdated[id] = true
+			defer rows.Close()
+			for rows.Next() {
+				var k key
+				var by string
+				if e = rows.Scan(&k.project, &k.id, &by); e != nil {
+					return e
+				}
+				if i, ok := seen[k]; ok && out[i].Deleted == "" {
+					out[i].SupersededBy = by
+				}
 			}
-			return e
+			return rows.Err()
 		})
 	}
-	out = slices.DeleteFunc(out, func(n Note) bool { return n.SupersededBy == "" && n.Deleted == "" && outdated[n.ID] })
+	if !all {
+		out = slices.DeleteFunc(out, func(n Note) bool { return n.SupersededBy != "" })
+	}
 	slices.SortStableFunc(out, order)
 	return out[:min(limit, len(out))], nil
 }
@@ -535,7 +553,7 @@ func (m *Manager) Search(ctx context.Context, store string, p Project, text stri
 	if e != nil {
 		return nil, e
 	}
-	return m.gather(ctx, stores, limit, byScore, func(ctx context.Context, d *database) ([]Note, error) {
+	return m.gather(ctx, stores, limit, false, byScore, func(ctx context.Context, d *database) ([]Note, error) {
 		return d.search(ctx, p.Key, text, limit, false)
 	})
 }
@@ -545,9 +563,9 @@ func (m *Manager) List(ctx context.Context, store string, p Project, all bool, l
 		return nil, e
 	}
 	if len(stores) == 1 {
-		return m.gather(ctx, stores, limit, byDate, func(ctx context.Context, d *database) ([]Note, error) { return d.list(ctx, p.Key, all, limit, offset) })
+		return m.gather(ctx, stores, limit, all, byDate, func(ctx context.Context, d *database) ([]Note, error) { return d.list(ctx, p.Key, all, limit, offset) })
 	}
-	notes, e := m.gather(ctx, stores, limit+offset, byDate, func(ctx context.Context, d *database) ([]Note, error) {
+	notes, e := m.gather(ctx, stores, limit+offset, all, byDate, func(ctx context.Context, d *database) ([]Note, error) {
 		return d.list(ctx, p.Key, all, limit+offset, 0)
 	})
 	return notes[min(offset, len(notes)):], e
@@ -581,7 +599,18 @@ func (m *Manager) byID(store string, f func(*database) error) error {
 func (m *Manager) Show(ctx context.Context, store, id string) (n Note, e error) {
 	find := func(d *database) (e error) { n, _, e = d.get(ctx, d.sql, id); return }
 	if _, e = m.snapshot().team(store); e != nil { // not the name of a team store
-		if e = m.byID(store, find); e != errNoNote {
+		if e = m.byID(store, find); e != errNoNote && (e != nil || n.Deleted == "" || store != "") {
+			return
+		}
+		if own := n; e == nil { // removed here, but the team may still have it
+			if m.byTeamID("", &n, func(d *database) error {
+				if e := find(d); e != nil || n.Deleted == "" && n.Project == own.Project {
+					return e
+				}
+				return errNoNote
+			}) != nil {
+				n = own
+			}
 			return
 		}
 	}

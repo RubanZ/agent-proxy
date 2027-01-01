@@ -56,9 +56,9 @@ func clone(t *testing.T, folder, name string) string {
 }
 
 type publication struct {
-	File, Hash, Commit, Visibility string
-	Blocked, Published             bool
-	Findings                       []struct {
+	File, Hash, Commit, Visibility, PushURL, GitAuthor string
+	Blocked, Published                                 bool
+	Findings                                           []struct {
 		Level, Kind          string
 		Line, Column, Length int
 	}
@@ -117,7 +117,7 @@ func TestTeamCommands(t *testing.T) {
 	for _, f := range d.Findings {
 		kinds += f.Level + " " + f.Kind + "; "
 	}
-	if d.Blocked || d.Hash == "" || d.Published || !strings.Contains(d.File, text) {
+	if d.Blocked || d.Hash == "" || d.Published || !strings.Contains(d.File, text) || d.PushURL != address || d.GitAuthor != "Анна Ким <someone@example.org>" {
 		t.Errorf("draft %+v", d)
 	}
 	expect(kinds, "warning почта", "warning слово из вашего списка")
@@ -240,7 +240,8 @@ func TestTeamMemoryInAgentSession(t *testing.T) {
 	}
 	check("online")
 	// The server accepts a connection and says nothing.
-	gitAs(t, "Анна Ким", "[remote \"team\"]\n\tuploadpack = sleep 120 && git-upload-pack\n")
+	status := parse[struct{ Teams []struct{ Path string } }](t, memoryCLI(t, b.dir, "", "status"))
+	gitAs(t, "Анна Ким", "[remote \""+filepath.Base(filepath.Dir(status.Teams[0].Path))+"\"]\n\tuploadpack = sleep 120 && git-upload-pack\n")
 	check("silent")
 	gitAs(t, "Анна Ким", "")
 	if got := runGit(t, bare, "rev-parse", "main"); got != before {

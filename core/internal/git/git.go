@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -122,6 +124,38 @@ func printable(s string, limit int) string {
 		return string(text[:limit]) + "…"
 	}
 	return string(text)
+}
+
+// Addresses tells where Git goes to read and to write for this address. The user's rules
+// url.*.insteadOf and pushInsteadOf may replace its beginning; the longest one wins.
+func (r Repo) Addresses(ctx context.Context, address string) (read, write string, e error) {
+	out, e := r.Run(ctx, nil, "config", "--list", "-z")
+	if e != nil {
+		return "", "", e
+	}
+	replace := func(rule, otherwise string) string {
+		longest := -1
+		for _, item := range strings.Split(out, "\x00") {
+			key, prefix, _ := strings.Cut(item, "\n")
+			base, is := strings.CutSuffix(key, "."+rule)
+			base, url := strings.CutPrefix(base, "url.")
+			if is && url && len(prefix) > longest && strings.HasPrefix(address, prefix) {
+				longest, otherwise = len(prefix), base+address[len(prefix):]
+			}
+		}
+		return otherwise
+	}
+	read = replace("insteadof", address)
+	return read, replace("pushinsteadof", read), nil
+}
+
+// At fixes the address for the commands of the returned repository. They know it only by the
+// returned name, which no setting can mention, so nothing leads them to another place later.
+func (r Repo) At(address string) (Repo, string) {
+	name := "agentproxy-" + rand.Text()
+	r.Protocols, _ = Protocol(address)
+	r.Options = append(slices.Clone(r.Options), "url."+address+".insteadOf="+name, "url."+address+".pushInsteadOf="+name)
+	return r, name
 }
 
 // Init creates the repository.

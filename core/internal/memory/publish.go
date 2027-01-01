@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"agentproxy.dev/core/internal/git"
 )
@@ -34,11 +36,12 @@ type Draft struct {
 	ID         string    `json:"id"`
 	Store      string    `json:"store"`
 	URL        string    `json:"url"`
+	PushURL    string    `json:"pushURL"` // where Git really sends it, for example the SSH address of the same repository
 	Branch     string    `json:"branch"`
 	Visibility string    `json:"visibility"` // private, public or unknown
 	Path       string    `json:"path"`
 	File       string    `json:"file,omitempty"` // absent if it holds a secret or hidden characters
-	GitAuthor  string    `json:"gitAuthor"`      // of the commit, also visible to the team
+	GitAuthor  string    `json:"gitAuthor"`      // the author and committer, also visible to the team
 	Findings   []Finding `json:"findings"`
 	Blocked    bool      `json:"blocked"`
 	Hash       string    `json:"hash,omitempty"` // absent if blocked
@@ -59,7 +62,7 @@ func (m *Manager) Publish(ctx context.Context, p Publication) (Draft, error) {
 		return Draft{}, e
 	}
 	if p.Hash == "" {
-		return m.draft(ctx, p)
+		return m.draft(ctx, t, p)
 	}
 	// The answer of a push must not get lost because the person closed the terminal.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), publishLimit)
@@ -75,20 +78,21 @@ func (m *Manager) Publish(ctx context.Context, p Publication) (Draft, error) {
 }
 
 func (m *Manager) send(ctx context.Context, t teamEntry, p Publication) (Draft, error) {
-	repo, parent := m.repo(t), ""
+	parent := ""
 	var refused error // the last push
 	for attempt := 1; ; attempt++ {
-		head, e := m.pull(ctx, t)
-		if e != nil && refused != nil {
-			return Draft{}, fmt.Errorf("неизвестно, ушла ли заметка: %w. Повторите ту же команду: второй копии не будет", e)
-		}
 		notSent := func(e error) (Draft, error) {
 			return Draft{}, fmt.Errorf("заметка не отправлена: %w", e)
 		}
-		if e != nil {
-			return notSent(e)
+		head, e := m.pull(ctx, t)
+		var d Draft
+		if e == nil {
+			// From here on only what the draft holds is used. Nothing is read from the settings again.
+			d, e = m.draft(ctx, t, p)
 		}
-		d, e := m.draft(ctx, p)
+		if e != nil && refused != nil {
+			return Draft{}, fmt.Errorf("неизвестно, ушла ли заметка: %w. Повторите ту же команду: второй копии не будет", e)
+		}
 		if e != nil {
 			return notSent(e)
 		}
@@ -112,14 +116,15 @@ func (m *Manager) send(ctx context.Context, t teamEntry, p Publication) (Draft, 
 			time.Sleep(time.Duration(attempt*100+rand.IntN(300)) * time.Millisecond)
 		}
 		parent = head
+		repo, server := m.repo(t).At(d.PushURL)
 		if len(head) == 64 {
 			repo.Env = append(repo.Env, "GIT_DEFAULT_HASH=sha256")
 		}
-		if d.Commit, e = commitFile(ctx, repo, head, strings.TrimPrefix(d.Path, "notes/"), d.File, "AgentProxy: "+d.Action+" "+d.ID); e != nil {
+		if d.Commit, e = commitFile(ctx, repo, head, d); e != nil {
 			return notSent(e)
 		}
 		// Never forced: the server accepts it only on top of the commit that we have seen.
-		if _, e = repo.Run(ctx, nil, "push", "-q", "--no-verify", "--no-signed", "--no-follow-tags", "--no-recurse-submodules", "team", d.Commit+":refs/heads/"+t.Branch); e != nil {
+		if _, e = repo.Run(ctx, nil, "push", "-q", "--no-verify", "--no-signed", "--no-follow-tags", "--no-recurse-submodules", server, d.Commit+":refs/heads/"+d.Branch); e != nil {
 			refused = masked(e)
 			continue
 		}
@@ -139,9 +144,15 @@ func blocking(found []Finding) []Finding {
 
 // draft makes the file again from the note and the current rules, so the second step cannot
 // send anything that differs from the first one.
-func (m *Manager) draft(ctx context.Context, p Publication) (Draft, error) {
+func (m *Manager) draft(ctx context.Context, t teamEntry, p Publication) (Draft, error) {
 	cfg := m.snapshot()
-	t, e := cfg.team(p.Store)
+	now, e := cfg.team(p.Store)
+	if e == nil && now.File != t.File {
+		e = errors.New("хранилище с этим именем подключили заново, посмотрите файл ещё раз")
+	}
+	if t = now; e == nil {
+		e = t.check()
+	}
 	if e != nil {
 		return Draft{}, e
 	}
@@ -155,7 +166,11 @@ func (m *Manager) draft(ctx context.Context, p Publication) (Draft, error) {
 	if e != nil || !ok || !named || rest == "" {
 		return Draft{}, errors.New("Git не знает, кто вы: задайте user.name и user.email командой git config --global")
 	}
-	d := Draft{Action: "publish", ID: p.ID, Store: t.Name, URL: t.URL, Branch: t.Branch, Path: "notes/" + p.ID + ".md", Notice: publishNotice, Findings: []Finding{}}
+	target, e := m.address(ctx, t, true)
+	if e != nil {
+		return Draft{}, e
+	}
+	d := Draft{Action: "publish", ID: p.ID, Store: t.Name, URL: t.URL, PushURL: target, Branch: t.Branch, Path: "notes/" + p.ID + ".md", Notice: publishNotice, Findings: []Finding{}}
 	db, e := m.db(t.File)
 	if e != nil {
 		return d, e
@@ -188,6 +203,8 @@ func (m *Manager) draft(ctx context.Context, p Publication) (Draft, error) {
 			return d, errors.New("заметка уже убрана из хранилища")
 		case !p.Retract && there.Deleted != "":
 			return d, errors.New("эту заметку убрали из хранилища. Чтобы вернуть её, сохраните текст новой заметкой")
+		case !p.Retract && present != "" && there.Project != "" && there.Project != n.Project:
+			return d, errors.New("под этим ID в хранилище лежит заметка другого проекта. Сохраните текст новой заметкой и опубликуйте её")
 		case !p.Retract && present != "":
 			return d, fmt.Errorf("заметка уже опубликована. Чтобы изменить её, опубликуйте новую с --replaces %s", p.ID)
 		}
@@ -205,7 +222,7 @@ func (m *Manager) draft(ctx context.Context, p Publication) (Draft, error) {
 	if !p.Retract && !slices.Contains(t.Projects, n.Project) && !strings.HasPrefix(n.Project, "folder:") {
 		block("проект не разрешён для этого хранилища: memory team allow", line("project"))
 	}
-	d.Visibility = m.visibility(ctx, t.URL)
+	d.Visibility = m.visibility(ctx, openAddress(t, target))
 	switch d.Visibility {
 	case "public":
 		block(errPublic.Error(), 0)
@@ -213,14 +230,14 @@ func (m *Manager) draft(ctx context.Context, p Publication) (Draft, error) {
 		d.Findings = append(d.Findings, Finding{Level: "warning", Kind: "не удалось проверить, что репозиторий закрыт от посторонних"})
 	}
 	// The commit also carries the address of its author.
-	if len(found) == 0 && len(refuse(identity, 1)) > 0 {
+	if len(found) == 0 && (len(refuse(identity, 1)) > 0 || !utf8.ValidString(identity)) {
 		block("секрет или невидимый символ в user.name или user.email", 0)
 	} else if len(found) == 0 {
 		d.File, d.GitAuthor = file, identity+">"
 	}
 	d.Findings = append(d.Findings, highlight(file, cfg.Words)...)
 	if d.Blocked = len(blocking(d.Findings)) > 0; !d.Blocked {
-		d.Hash = fmt.Sprintf("%x", sha256.Sum256([]byte(plainJSON([]any{d.Action, d.Store, t.URL, t.Branch, d.Path, file, identity, d.Findings, cfg.Words, t.Projects}))))
+		d.Hash = fmt.Sprintf("%x", sha256.Sum256([]byte(plainJSON([]any{d.Action, d.Store, t.URL, target, t.Branch, d.Path, file, identity, d.Findings, cfg.Words, t.Projects}))))
 	}
 	return d, nil
 }
@@ -235,7 +252,7 @@ func (m *Manager) ownNote(ctx context.Context, team *database, p Publication) (N
 		}
 		// Private versions in between were never published.
 		for id := n.Supersedes; id != ""; {
-			if there, _, e := team.get(ctx, team.sql, id); e == nil && there.Deleted == "" {
+			if there, _, e := team.get(ctx, team.sql, id); e == nil && there.Deleted == "" && there.Project == n.Project {
 				target = id
 				return nil
 			}
@@ -270,9 +287,9 @@ func (m *Manager) ownNote(ctx context.Context, team *database, p Publication) (N
 	return n, nil
 }
 
-// commitFile makes a commit with one changed file. Trees are edited as they are, so strange
-// names and links of others are neither unpacked nor lost.
-func commitFile(ctx context.Context, repo git.Repo, head, name, file, message string) (string, error) {
+// commitFile makes a commit with one changed file, as the draft shows it. Trees are edited as
+// they are, so strange names and links of others are neither unpacked nor lost.
+func commitFile(ctx context.Context, repo git.Repo, head string, d Draft) (string, error) {
 	var top, notes []git.Entry
 	var e error
 	if head == "" { // the first note of an empty repository
@@ -292,27 +309,50 @@ func commitFile(ctx context.Context, repo git.Repo, head, name, file, message st
 			}
 		}
 	}
-	trimmed := func(input string, args ...string) string {
+	run := func(input string, args ...string) (out string) {
+		if e == nil {
+			out, e = repo.Run(ctx, strings.NewReader(input), args...)
+		}
+		return
+	}
+	// The finished objects are read back: nothing but this commit and this file may go out.
+	expect := func(same bool) {
+		if e == nil && !same {
+			e = errors.New("готовый коммит отличается от показанного")
+		}
+	}
+	tree := func(list []git.Entry, f git.Entry) string {
+		list = append(slices.DeleteFunc(slices.Clone(list), func(o git.Entry) bool { return o.Name == f.Name }), f)
+		var b strings.Builder
+		for _, item := range list {
+			fmt.Fprintf(&b, "%s %s %s\t%s\x00", item.Mode, item.Type, item.ID, item.Name)
+		}
+		id := strings.TrimSpace(run(b.String(), "mktree", "-z", "--missing")) // large files may be absent here
 		if e != nil {
 			return ""
 		}
-		var out string
-		out, e = repo.Run(ctx, strings.NewReader(input), args...)
-		return strings.TrimSpace(out)
-	}
-	tree := func(list []git.Entry, f git.Entry) string {
-		var b strings.Builder
-		for _, item := range append(slices.DeleteFunc(list, func(o git.Entry) bool { return o.Name == f.Name }), f) {
-			fmt.Fprintf(&b, "%s %s %s\t%s\x00", item.Mode, item.Type, item.ID, item.Name)
+		var made []git.Entry
+		made, e = repo.Tree(ctx, id)
+		order := func(a, b git.Entry) int {
+			return cmp.Or(cmp.Compare(a.Name, b.Name), cmp.Compare(a.Mode, b.Mode), cmp.Compare(a.ID, b.ID))
 		}
-		return trimmed(b.String(), "mktree", "-z", "--missing") // large files may be absent here
+		slices.SortFunc(list, order)
+		slices.SortFunc(made, order)
+		expect(slices.Equal(list, made))
+		return id
 	}
-	blob := trimmed(file, "hash-object", "-w", "--no-filters", "--stdin")
-	folder := tree(notes, git.Entry{Mode: "100644", Type: "blob", ID: blob, Name: name})
-	args := []string{"commit-tree", "-m", message, tree(top, git.Entry{Mode: "040000", Type: "tree", ID: folder, Name: "notes"})}
+	blob := strings.TrimSpace(run(d.File, "hash-object", "-w", "--no-filters", "--stdin"))
+	expect(run("", "cat-file", "blob", blob) == d.File)
+	folder := tree(notes, git.Entry{Mode: "100644", Type: "blob", ID: blob, Name: strings.TrimPrefix(d.Path, "notes/")})
+	text := "tree " + tree(top, git.Entry{Mode: "040000", Type: "tree", ID: folder, Name: "notes"}) + "\n"
 	if head != "" {
-		args = append(args, "-p", head)
+		text += "parent " + head + "\n"
 	}
-	commit := trimmed("", args...)
+	// Written as a whole, not by commit-tree: that one would read the names, the encoding and
+	// the time zone from the settings again.
+	who := fmt.Sprintf("%s %d +0000\n", d.GitAuthor, time.Now().Unix())
+	text += "author " + who + "committer " + who + "\nAgentProxy: " + d.Action + " " + d.ID + "\n"
+	commit := strings.TrimSpace(run(text, "hash-object", "-t", "commit", "-w", "--stdin"))
+	expect(run("", "cat-file", "commit", commit) == text)
 	return commit, e
 }

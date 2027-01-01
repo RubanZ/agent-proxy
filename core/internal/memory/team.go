@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -121,14 +122,50 @@ func (r *teamRun) take(ctx context.Context, urgent bool) error {
 	}
 }
 func (m *Manager) repo(t teamEntry) git.Repo {
-	protocols, _ := git.Protocol(t.URL)
-	if protocols != "file" {
-		protocols = "https:ssh" // insteadOf in the user's settings may turn one into the other
-	}
-	return git.Repo{Dir: filepath.Join(m.teamDir(t), "repo"), Protocols: protocols, Unattended: true,
+	return git.Repo{Dir: filepath.Join(m.teamDir(t), "repo"), Unattended: true,
 		// A hostile object must not stop the others: nothing is checked out, files are checked one by one.
-		Options: []string{"remote.team.url=" + t.URL, "fetch.fsckObjects=false", "transfer.fsckObjects=false", "core.longPaths=true", "user.useConfigOnly=true"},
+		// No command uses the remote "team": it only lets includeIf choose the identity by the address.
+		Options: []string{"remote.team.url=" + t.URL, "fetch.fsckObjects=false", "transfer.fsckObjects=false", "core.longPaths=true", "user.useConfigOnly=true", "push.pushOption="},
 		Env:     []string{"GIT_NO_LAZY_FETCH=1", "GIT_DEFAULT_HASH=sha1"}}
+}
+
+// address is where Git really goes for the store. The settings of the user may replace the
+// address, for example HTTPS with SSH, but not lead to another repository.
+func (m *Manager) address(ctx context.Context, t teamEntry, push bool) (string, error) {
+	address, write, e := m.repo(t).Addresses(ctx, t.URL)
+	if e != nil {
+		return "", masked(e)
+	}
+	if push {
+		address = write
+	}
+	if _, e = git.Protocol(address); e != nil || strings.Contains(address, "=") || len(refuse(address, 1)) > 0 {
+		return "", errors.New("настройки Git (insteadOf) подставляют вместо адреса хранилища недопустимый: с паролем, токеном или другим протоколом. Уберите эту замену или подключите хранилище по адресу SSH")
+	}
+	if !sameRepository(ctx, t.URL, address) {
+		return "", fmt.Errorf("настройки Git (insteadOf) ведут вместо адреса хранилища в другой репозиторий: %s", address)
+	}
+	return address, nil
+}
+
+// reader returns the copy and the name of the server to read from. Git keeps this name in the
+// copy, so it does not change, but it is random for every store: settings for a remote with
+// a usual name do not apply.
+func (m *Manager) reader(t teamEntry, address string) (git.Repo, string) {
+	repo, server := m.repo(t).At(address)
+	name := path.Dir(t.File)
+	repo.Options = append(repo.Options, "remote."+name+".url="+server)
+	return repo, name
+}
+
+// check looks at what the status shows and a server receives, before it is saved or sent.
+func (t teamEntry) check() error {
+	for _, f := range []struct{ where, text string }{{"имени хранилища", t.Name}, {"адресе репозитория", t.URL}, {"имени ветки", t.Branch}} {
+		if found := refuse(f.text, 1); len(found) > 0 {
+			return fmt.Errorf("в %s найден секрет или невидимый символ: %s", f.where, found[0].Kind)
+		}
+	}
+	return nil
 }
 func (m *Manager) teamDir(t teamEntry) string {
 	return filepath.Dir(filepath.Join(m.dir, "stores", t.File))
@@ -150,6 +187,15 @@ func webAddress(ctx context.Context, address string) string {
 }
 
 var plainRefs = regexp.MustCompile(`^[0-9a-f]{40,64}\t`)
+
+// openAddress chooses what to ask as a stranger: the place where Git goes if it is a web
+// address, or else the address of the store.
+func openAddress(t teamEntry, address string) string {
+	if strings.HasPrefix(address, "https://") {
+		return address
+	}
+	return t.URL
+}
 
 // visibility asks for the repository as a stranger. This is not done with Git: its helpers,
 // .netrc and extra headers could silently add the user's access.
@@ -188,8 +234,8 @@ func (m *Manager) AddTeam(ctx context.Context, name, address, branch string) err
 	if _, e := git.Protocol(address); e != nil {
 		return e
 	}
-	if len(secrets.Find(address)) > 0 || strings.Contains(address, "://") && strings.ContainsAny(address, "?#") {
-		return errors.New("в адресе репозитория не должно быть пароля, токена и параметров; доступ настройте в Git")
+	if len(secrets.Find(address)) > 0 || strings.Contains(address, "=") || strings.Contains(address, "://") && strings.ContainsAny(address, "?#") {
+		return errors.New("в адресе репозитория не должно быть пароля, токена, параметров и знака «=»; доступ настройте в Git")
 	}
 	if branch != "" && !git.ValidRef(branch) {
 		return errors.New("недопустимое имя ветки")
@@ -198,12 +244,20 @@ func (m *Manager) AddTeam(ctx context.Context, name, address, branch string) err
 		return e
 	}
 	t := teamEntry{storeEntry: storeEntry{name, "team-" + strings.ToLower(rand.Text()[:16]) + "/index.sqlite"}, URL: address, Branch: branch, Projects: []string{}}
-	if t.Visibility = m.visibility(ctx, address); t.Visibility == "public" {
-		return errPublic
+	if e := t.check(); e != nil {
+		return e
 	}
 	limited, cancel := context.WithTimeout(ctx, gitLimit)
 	defer cancel()
-	out, e := m.repo(t).Run(limited, nil, "ls-remote", "--symref", "team", "HEAD", "refs/heads/*")
+	actual, e := m.address(limited, t, false)
+	if e != nil {
+		return e
+	}
+	if t.Visibility = m.visibility(ctx, openAddress(t, actual)); t.Visibility == "public" {
+		return errPublic
+	}
+	repo, server := m.reader(t, actual)
+	out, e := repo.Run(limited, nil, "ls-remote", "--symref", server, "HEAD", "refs/heads/*")
 	if e != nil {
 		return fmt.Errorf("репозиторий не прочитан: %w", masked(e))
 	}
@@ -213,6 +267,9 @@ func (m *Manager) AddTeam(ctx context.Context, name, address, branch string) err
 			if target, _, _ = strings.Cut(target, "\t"); git.ValidRef(target) {
 				t.Branch = target
 			}
+		}
+		if e = t.check(); e != nil { // the server has chosen this name
+			return e
 		}
 	}
 	if strings.Contains(out, "\trefs/heads/") && !strings.Contains(out, "\trefs/heads/"+t.Branch+"\n") {
@@ -285,6 +342,9 @@ func (m *Manager) Allow(name, project string, allowed bool) error {
 			key = repository(context.Background(), "https://"+project)
 		}
 	}
+	if allowed && len(refuse(key, 1)) > 0 {
+		return errors.New("в адресе проекта найден секрет или невидимый символ")
+	}
 	return m.change(func(s *settings) error {
 		i := slices.IndexFunc(s.Teams, func(t teamEntry) bool { return strings.EqualFold(t.Name, name) })
 		if i < 0 {
@@ -315,6 +375,9 @@ func (m *Manager) Words(word string, add bool) error {
 	word = visible(word, false)
 	if word == "" || len([]rune(word)) > maxKeyword {
 		return fmt.Errorf("слово — от 1 до %d знаков", maxKeyword)
+	}
+	if add && len(secrets.Find(word)) > 0 {
+		return errors.New("это секрет: проверка не пропустит его и без списка, а список хранится открытым текстом")
 	}
 	return m.change(func(s *settings) error {
 		i := slices.IndexFunc(s.Words, func(w string) bool { return strings.EqualFold(w, word) })
@@ -447,7 +510,14 @@ func masked(e error) error { return errors.New(secrets.Mask(e.Error())) }
 // pull brings the copy and the index up to date and returns the last commit, which is empty
 // for a repository without commits. It expects the place in teamRun.busy.
 func (m *Manager) pull(ctx context.Context, t teamEntry) (string, error) {
-	repo := m.repo(t)
+	if e := t.check(); e != nil {
+		return "", e
+	}
+	address, e := m.address(ctx, t, false)
+	if e != nil {
+		return "", e
+	}
+	repo, server := m.reader(t, address)
 	network := func(args ...string) (string, error) {
 		ctx, cancel := context.WithTimeout(ctx, gitLimit)
 		defer cancel()
@@ -458,7 +528,7 @@ func (m *Manager) pull(ctx context.Context, t teamEntry) (string, error) {
 		return out, e
 	}
 	branch := "refs/heads/" + t.Branch
-	out, e := network("ls-remote", "team", branch)
+	out, e := network("ls-remote", server, branch)
 	if e != nil {
 		return "", e
 	}
@@ -492,7 +562,7 @@ func (m *Manager) pull(ctx context.Context, t teamEntry) (string, error) {
 			}
 		}
 		// Servers that can leave large files out do so; others send them, and they are skipped later.
-		_, e := network("fetch", "-q", "--depth=1", "--no-tags", "--no-write-commit-graph", fmt.Sprintf("--filter=blob:limit=%d", maxFile+1), "team", "+"+branch+":"+teamHead)
+		_, e := network("fetch", "-q", "--depth=1", "--no-tags", "--no-write-commit-graph", fmt.Sprintf("--filter=blob:limit=%d", maxFile+1), server, "+"+branch+":"+teamHead)
 		return e
 	}
 	if local() != head {
