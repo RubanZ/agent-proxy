@@ -130,7 +130,7 @@ func (m *Manager) repo(t teamEntry) git.Repo {
 }
 
 // address is where Git really goes for the store. The settings of the user may replace the
-// address, for example HTTPS with SSH, but not lead to another repository.
+// address, for example HTTPS with SSH, but only if this is surely the same repository.
 func (m *Manager) address(ctx context.Context, t teamEntry, push bool) (string, error) {
 	address, write, e := m.repo(t).Addresses(ctx, t.URL)
 	if e != nil {
@@ -142,8 +142,8 @@ func (m *Manager) address(ctx context.Context, t teamEntry, push bool) (string, 
 	if _, e = git.Protocol(address); e != nil || strings.Contains(address, "=") || len(refuse(address, 1)) > 0 {
 		return "", errors.New("настройки Git (insteadOf) подставляют вместо адреса хранилища недопустимый: с паролем, токеном или другим протоколом. Уберите эту замену или подключите хранилище по адресу SSH")
 	}
-	if !sameRepository(ctx, t.URL, address) {
-		return "", fmt.Errorf("настройки Git (insteadOf) ведут вместо адреса хранилища в другой репозиторий: %s", address)
+	if !sameRepository(ctx, m.repo(t), t.URL, address) {
+		return "", fmt.Errorf("настройки Git (insteadOf) ведут вместо адреса хранилища в другой репозиторий: %s. Уберите эту замену или подключите хранилище прямо по этому адресу", address)
 	}
 	return address, nil
 }
@@ -171,39 +171,17 @@ func (m *Manager) teamDir(t teamEntry) string {
 	return filepath.Dir(filepath.Join(m.dir, "stores", t.File))
 }
 
-// webAddress is where the same repository would be open to everyone.
-func webAddress(ctx context.Context, address string) string {
-	host, path, ssh := locate(ctx, address)
-	if !ssh {
-		if strings.HasPrefix(address, "https://") {
-			return address
-		}
-		return ""
-	}
-	if part := strings.Split(strings.TrimPrefix(path, "v3/"), "/"); host == "dev.azure.com" && len(part) == 3 {
-		path = part[0] + "/" + part[1] + "/_git/" + part[2]
-	}
-	return "https://" + host + "/" + path
-}
-
 var plainRefs = regexp.MustCompile(`^[0-9a-f]{40,64}\t`)
 
-// openAddress chooses what to ask as a stranger: the place where Git goes if it is a web
-// address, or else the address of the store.
-func openAddress(t teamEntry, address string) string {
-	if strings.HasPrefix(address, "https://") {
-		return address
-	}
-	return t.URL
-}
-
 // visibility asks for the repository as a stranger. This is not done with Git: its helpers,
-// .netrc and extra headers could silently add the user's access.
-func (m *Manager) visibility(ctx context.Context, address string) string {
-	web := webAddress(ctx, address)
-	if web == "" {
+// .netrc and extra headers could silently add the user's access. An address open to everyone
+// is always a refusal, but "private" needs the certainty that the answer is about this repository.
+func (m *Manager) visibility(ctx context.Context, t teamEntry, address string) string {
+	place, ok := resolve(ctx, m.repo(t), address)
+	if !ok {
 		return "unknown"
 	}
+	web, certain := place.web()
 	r, e := http.NewRequestWithContext(ctx, "GET", strings.TrimRight(web, "/")+"/info/refs?service=git-upload-pack", nil)
 	if e != nil {
 		return "unknown"
@@ -218,7 +196,7 @@ func (m *Manager) visibility(ctx context.Context, address string) string {
 	switch {
 	case resp.StatusCode == 200 && (strings.HasPrefix(resp.Header.Get("Content-Type"), "application/x-git-upload-pack-advertisement") || plainRefs.Match(start)):
 		return "public"
-	case resp.StatusCode == 401:
+	case resp.StatusCode == 401 && certain:
 		return "private"
 	}
 	return "unknown" // a login page, a missing address, a refusal of a firewall
@@ -253,7 +231,7 @@ func (m *Manager) AddTeam(ctx context.Context, name, address, branch string) err
 	if e != nil {
 		return e
 	}
-	if t.Visibility = m.visibility(ctx, openAddress(t, actual)); t.Visibility == "public" {
+	if t.Visibility = m.visibility(ctx, t, actual); t.Visibility == "public" {
 		return errPublic
 	}
 	repo, server := m.reader(t, actual)
