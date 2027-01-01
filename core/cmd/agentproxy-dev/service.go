@@ -165,7 +165,7 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		s.mu.Unlock()
 		config, revision := s.store.ConfigSnapshot()
-		writeJSON(w, map[string]any{"protocolVersion": 2, "engineUpdateVersion": 1, "addonVersion": addonVersion, "memoryVersion": memoryVersion, "memoryEnabled": s.memory().Wanted(), "profileSaveVersion": profileSaveVersion, "configRevision": revision, "coreVersion": version, "running": true, "config": config, "bypass": s.store.Bypass(), "sessions": leases, "usage": s.store.Usage(), "strictAvailable": false, "protection": platform.ProtectionDescription()})
+		writeJSON(w, map[string]any{"protocolVersion": 2, "engineUpdateVersion": 1, "addonVersion": addonVersion, "memoryVersion": memoryVersion, "memoryTeamVersion": memoryTeamVersion, "memoryEnabled": s.memory().Wanted(), "profileSaveVersion": profileSaveVersion, "configRevision": revision, "coreVersion": version, "running": true, "config": config, "bypass": s.store.Bypass(), "sessions": leases, "usage": s.store.Usage(), "strictAvailable": false, "protection": platform.ProtectionDescription()})
 	case r.Method == "POST" && r.URL.Path == "/profile-save":
 		s.saveProfile(w, r)
 	case r.Method == "POST" && r.URL.Path == "/secret":
@@ -353,6 +353,8 @@ func request(dir, method, path string, body io.Reader, out any) error {
 	return requestContext(ctx, dir, method, path, body, out, false)
 }
 
+var errNoCore = errors.New("ядро недоступно; выполните start или откройте приложение")
+
 type profileNotSent struct{}
 
 func (profileNotSent) Error() string {
@@ -394,7 +396,7 @@ func requestContext(ctx context.Context, dir, method, path string, body io.Reade
 			}
 			return uncertainProfileResult{}
 		}
-		return errors.New("ядро недоступно; выполните start или откройте приложение")
+		return errNoCore
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {

@@ -97,6 +97,7 @@ type launchRecord struct {
 	Hooks map[string]string
 	MCP   map[string]string
 	Files string
+	Run   string
 }
 
 func (b *addonBench) launch(agent string, args ...string) launchRecord {
