@@ -33,6 +33,7 @@ final class AppModel: ObservableObject {
     var memoryLoads = 0, memoryNoteLoads = 0
     let bridge: CLIBridge
     private var polling: Task<Void, Never>?
+    private var changes = 0 // a poll older than the last change is dropped
     init(bridge: CLIBridge = .bundled()) {
         self.bridge = bridge
         do { hiddenAgents = try AgentVisibility(directory: bridge.dataDirectory).load() }
@@ -79,16 +80,22 @@ final class AppModel: ObservableObject {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(3))
                     guard let self else { return }
-                    if self.running && !self.busy { do { try await self.fetch() } catch { self.snapshot?.running = false; self.error = "Связь с AgentProxy потеряна. Маршруты недоступны; прямой выход не включается." } }
+                    await self.poll()
                 }
             }
         }
     }
-    func fetch() async throws {
+    func poll() async {
+        guard running && !busy else { return }
+        let seen = changes
+        do { try await fetch { self.changes == seen } } catch where changes == seen { snapshot?.running = false; self.error = "Связь с AgentProxy потеряна. Маршруты недоступны; прямой выход не включается." } catch {}
+    }
+    func fetch(while current: () -> Bool = { true }) async throws {
         let data = try await bridge.call(["status"])
         let loaded = try JSONDecoder().decode(Snapshot.self, from: data)
         guard (loaded.protocolVersion ?? 0) >= 2 else { throw CLIError(message: "Работает старое ядро AgentProxy. Завершите свои сессии и вручную перезапустите AgentProxy; автоматической остановки нет.") }
         let capabilities = try JSONDecoder().decode(ProfileSaveCapabilities.self, from: data)
+        guard current() else { return }
         profileSaveAvailable = capabilities.profileSaveVersion == 2 && capabilities.configRevision != nil
         profileRevision = profileSaveAvailable ? capabilities.configRevision : nil
         snapshot = loaded
@@ -134,7 +141,7 @@ final class AppModel: ObservableObject {
     }
     func action(_ work: () async throws -> Void) async {
         guard !busy else { return }
-        busy = true; error = nil; notice = nil
+        busy = true; changes += 1; error = nil; notice = nil
         do { try await work() } catch { self.error = error.localizedDescription }
         busy = false
     }
@@ -180,6 +187,7 @@ final class AppModel: ObservableObject {
     func saveBypass(_ bypass: ProxyBypass) async throws {
         let data = try await bridge.call(["bypass", "set"], input: JSONEncoder().encode(bypass))
         snapshot?.bypass = try JSONDecoder().decode(ProxyBypass.self, from: data)
+        changes += 1
         diagnostics = nil
         notice = "Исключения сохранены. Новые правила применятся при следующем запуске агента."
     }
