@@ -245,3 +245,16 @@ func entropy(s string) (sum float64) {
 	}
 	return
 }
+
+// Mask replaces every secret that Find knows with its kind.
+func Mask(text string) string {
+	var out strings.Builder
+	at := 0
+	for _, f := range Find(text) {
+		if f.Start >= at {
+			out.WriteString(text[at:f.Start] + "[скрыто: " + f.Kind + "]")
+		}
+		at = max(at, f.End)
+	}
+	return out.String() + text[at:]
+}

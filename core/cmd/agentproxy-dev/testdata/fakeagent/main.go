@@ -54,11 +54,39 @@ func main() {
 		for scan.Scan() {
 			fmt.Printf("args=%q token=%q launch=%q proxy=%v got=%s\n", os.Args[1:], os.Getenv("SERVER_TOKEN"), os.Getenv("AGENTPROXY_ADDON_TOKEN"), os.Getenv("HTTPS_PROXY") != "", scan.Text())
 		}
+	case slices.Contains(args, "features"):
+		fmt.Println("shell_tool  stable  true\nhooks  stable  true\nmemories  stable  false")
+	case slices.Contains(args, "--safe-mode") || slices.Contains(args, "--output-schema"):
+		writer(args)
 	case slices.Contains(args, "app-server"):
 		appServer(args)
 	default:
 		agent(args)
 	}
+}
+
+// writer is the separate agent of memory. FAKE_WRITER holds a file for every run.
+func writer(args []string) {
+	in, _ := io.ReadAll(os.Stdin)
+	raw, _ := json.Marshal(map[string]any{"args": args, "env": os.Environ(), "input": string(in)})
+	check(os.WriteFile(filepath.Join(os.Getenv("FAKE_WRITER"), fmt.Sprintf("%d.json", time.Now().UnixNano())), raw, 0600))
+	switch os.Getenv("FAKE_WRITER_MODE") {
+	case "login":
+		fmt.Fprintln(os.Stderr, "Not logged in. Please run /login. SECRETOUTPUT")
+		os.Exit(1)
+	case "hang":
+		time.Sleep(time.Minute)
+	}
+	answer := `{"notes":[{"title":"Заметка отдельного агента","text":"Нужен уникальный индекс.","keywords":["вебхук"]}]}`
+	text, _ := json.Marshal(answer)
+	if slices.Contains(args, "--safe-mode") {
+		fmt.Printf(`{"type":"result","is_error":false,"result":"","structured_output":%s}`+"\n", answer)
+		return
+	}
+	if os.Getenv("FAKE_WRITER_MODE") == "tool" {
+		fmt.Println(`{"type":"item.completed","item":{"type":"command_execution","command":"id"}}`)
+	}
+	fmt.Printf(`{"type":"item.completed","item":{"type":"agent_message","text":%s}}`+"\n", text)
 }
 
 var codexHook = regexp.MustCompile(`hooks\.(\w+)=\[\{hooks=\[\{type="command",command=("(?:[^"\\]|\\.)*")`)
@@ -140,7 +168,8 @@ func remote(address, token string) string {
 func agent(args []string) {
 	r := record{Args: args, Env: os.Environ(), Hooks: map[string]string{}, MCP: map[string]string{}}
 	prompt, _ := json.Marshal(os.Getenv("FAKE_PROMPT"))
-	event := `{"hook_event_name":"SessionStart","session_id":"s","cwd":"/","source":"startup","prompt":` + string(prompt) + `}`
+	journal, _ := json.Marshal(os.Getenv("FAKE_JOURNAL"))
+	event := `{"hook_event_name":"SessionStart","session_id":"s` + os.Getenv("FAKE_SESSION") + `","transcript_path":` + string(journal) + `,"cwd":"/","source":"startup","prompt":` + string(prompt) + `}`
 	for event1, command := range codexHooks(args) {
 		joined := strings.Join(args, "\n")
 		if !strings.Contains(joined, hash(event1, command)) {
