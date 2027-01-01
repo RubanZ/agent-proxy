@@ -13,7 +13,7 @@ namespace AgentProxy.Desktop;
 public sealed class MainWindow : Window
 {
     readonly CoreBridge core = new(); readonly StackPanel page = new() { Spacing = 16 }; readonly TextBlock status = new() { Text = "Подключение к AgentProxy…" }; readonly TextBlock message = new() { TextWrapping = TextWrapping.Wrap }; readonly ListBox nav = new() { ItemsSource = new[] { "Обзор", "Агенты", "Прокси", "Токены", "Защита", "Дополнения", "Быстрый запуск" } };
-    JsonObject snapshot = new(); bool busy; readonly bool smoke; DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(3) };
+    JsonObject snapshot = new(); bool busy; int epoch, polls; string? pollError; readonly bool smoke; DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(3) };
     JsonObject? connectionEngine; bool engineUpdatesRequested;
     readonly RouteDrafts routeDrafts = new();
     readonly Dictionary<string, JsonObject> routeBaselines = [];
@@ -53,14 +53,71 @@ public sealed class MainWindow : Window
         var right = new Grid { RowDefinitions = new RowDefinitions("Auto,Auto,*"), Margin = new Thickness(24) };
         right.Children.Add(toolbar);Grid.SetRow(message,1);right.Children.Add(message);Grid.SetRow(scroll,2);right.Children.Add(scroll);
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") }; grid.Children.Add(left); Grid.SetColumn(right, 1); grid.Children.Add(right); Content = grid;
-        nav.SelectionChanged += async (_, _) => {if(nav.SelectedIndex!=2)engineUpdatesRequested=false;Render();if(nav.SelectedIndex==5)await addons.Load(Running,snapshot["addonVersion"]?.GetValue<int>()==1);}; nav.SelectedIndex = 0;
+        nav.SelectionChanged += async (_, _) => {message.Text="";if(nav.SelectedIndex!=2)engineUpdatesRequested=false;Render();if(nav.SelectedIndex==5)await addons.Load(Running,snapshot["addonVersion"]?.GetValue<int>()==1);}; nav.SelectedIndex = 0;
         Opened += async (_, _) => { if (smoke && Environment.GetEnvironmentVariable("AGENTPROXY_DEV_SMOKE") != "1") { Environment.ExitCode = 2; Close(); return; } await Act(async () => { await core.Call(["start"]); engineUpdatesRequested=false;connectionEngine=null;await Refresh(); }); if (smoke) await Smoke(); };
-        timer.Tick += async (_, _) => { if (!busy && Running) { if(nav.SelectedIndex is 0 or 3) await Act(Refresh); else if(nav.SelectedIndex==2) await Act(CheckEngine); } }; timer.Start(); Closed += (_, _) => timer.Stop();
+        timer.Tick += async (_, _) => await Tick(); timer.Start(); Closed += (_, _) => timer.Stop();
     }
-    async Task Act(Func<Task> work) { if (busy) return; busy = true; message.Text = ""; try { await work(); } catch (Exception e) { message.Text = e is InvalidOperationException ? e.Message : "Не удалось выполнить операцию. Данные профиля не изменены автоматически."; } finally { busy = false; } }
-    async Task Refresh() { try { var loaded = await core.Json(["status"]); if ((loaded["protocolVersion"]?.GetValue<int>() ?? 0) < 2) throw new InvalidOperationException("Работает старое ядро AgentProxy. Завершите свои сессии и перезапустите AgentProxy вручную; оно не будет остановлено автоматически."); snapshot = loaded; await DiscoverAgents(); status.Text = $"AgentProxy работает · сессий: {snapshot["sessions"]?.AsArray().Count ?? 0}"; if(connectionEngine==null){try{connectionEngine=await core.Json(["engine","status"]);}catch{}} Render(); if(nav.SelectedIndex==5)await addons.Load(Running,snapshot["addonVersion"]?.GetValue<int>()==1); } catch { snapshot["running"]=false;status.Text="Связь с AgentProxy потеряна";throw;} }
+    static string Describe(Exception e) => e is InvalidOperationException ? e.Message : "Не удалось выполнить операцию. Данные профиля не изменены автоматически.";
+    async Task Act(Func<Task> work) { if (busy) return; busy = true; epoch++; message.Text = ""; try { await work(); } catch (Exception e) { message.Text = Describe(e); } finally { busy = false; } }
+    Task Tick()
+    {
+        if (busy || polls > 0 || !Running) return Task.CompletedTask;
+        if (nav.SelectedIndex == 2) return Poll(async () => { var next = await core.Json(["engine", "status"]); return () => ShowEngine(next); });
+        if (nav.SelectedIndex is not (0 or 3)) return Task.CompletedTask;
+        return Poll(async () =>
+        {
+            try { var next = await Load(); return () => { if (Apply(next)) Render(); }; }
+            catch (Exception e) { return () => { Lost(); throw new InvalidOperationException(Describe(e)); }; }
+        });
+    }
+    // Background work never takes the gate of user actions. Its answer is dropped if
+    // the person has done something since, left the page or is holding a button down:
+    // a redraw would swallow that click. The next tick brings the same data.
+    internal async Task Poll(Func<Task<Action>> load, string? failure = null)
+    {
+        int mine = ++epoch, shown = nav.SelectedIndex; polls++;
+        bool Current() => mine == epoch && !busy && nav.SelectedIndex == shown && !page.GetVisualDescendants().OfType<Button>().Any(b => b.IsPressed);
+        try
+        {
+            var show = await load();
+            if (!Current()) return;
+            show();
+            if (pollError != null && message.Text == pollError) message.Text = "";
+            pollError = null;
+        }
+        catch (Exception e) { if (Current()) message.Text = pollError = failure ?? Describe(e); }
+        finally { polls--; }
+    }
+    sealed record Answer(JsonObject State, JsonArray? Agents, JsonObject? Engine);
+    async Task<Answer> Load()
+    {
+        var state = await core.Json(["status"]);
+        if ((state["protocolVersion"]?.GetValue<int>() ?? 0) < 2) throw new InvalidOperationException("Работает старое ядро AgentProxy. Завершите свои сессии и перезапустите AgentProxy вручную; оно не будет остановлено автоматически.");
+        var agents = await DiscoverAgents(state["config"]!);
+        JsonObject? engine = null;
+        if (connectionEngine == null) { try { engine = await core.Json(["engine", "status"]); } catch { } }
+        return new(state, agents, engine);
+    }
+    /// Returns whether there is anything new to draw.
+    bool Apply(Answer next)
+    {
+        bool changed = !JsonNode.DeepEquals(snapshot, next.State) || next.Engine != null;
+        snapshot = next.State; connectionEngine = next.Engine ?? connectionEngine;
+        status.Text = $"AgentProxy работает · сессий: {snapshot["sessions"]?.AsArray().Count ?? 0}";
+        return ShowAgents(next.Agents) || changed;
+    }
+    bool ShowAgents(JsonArray? found)
+    {
+        string? error = found == null ? "Не удалось обновить обнаружение CLI. Показан прежний список. Повторите обновление." : null;
+        bool changed = error != discoveryError || found != null && !JsonNode.DeepEquals(installedAgents, found);
+        discoveryError = error; installedAgents = found ?? installedAgents;
+        return changed;
+    }
+    void Lost() { snapshot["running"] = false; status.Text = "Связь с AgentProxy потеряна"; }
+    async Task Refresh() { try { Apply(await Load()); Render(); if (nav.SelectedIndex == 5) await addons.Load(Running, snapshot["addonVersion"]?.GetValue<int>() == 1); } catch { Lost(); throw; } }
+    void ShowEngine(JsonObject next) { bool changed = !JsonNode.DeepEquals(connectionEngine, next); connectionEngine = next; if (changed) Render(); }
     async Task CheckEngine(){connectionEngine=await core.Json(["engine","status"]);Render();}
-    async Task UpdateEngine(bool force=false) { connectionEngine=await core.Json(["engine",force?"refresh":"updates"]);Render(); }
+    async Task UpdateEngine() { connectionEngine=await core.Json(["engine","refresh"]);Render(); }
     async Task InstallEngine() { var version=connectionEngine?["availableVersion"]?.ToString();if(string.IsNullOrEmpty(version)||connectionEngine?["canInstall"]?.GetValue<bool>()!=true)return;connectionEngine=await core.Json(["engine","install"],new JsonObject{["version"]=version}.ToJsonString());Render(); }
     async Task AddEngineFile(string path){connectionEngine=await core.Json(["engine","add"],new JsonObject{["source"]=path}.ToJsonString());Render();}
     async Task ChooseEngine(){var files=await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions{Title="Добавить ядро sing-box 1.14.12",AllowMultiple=false});if(files.Count==1){string? path=files[0].TryGetLocalPath();if(path==null)throw new InvalidOperationException("Выберите локальный файл ядра sing-box");await AddEngineFile(path);}}
@@ -74,14 +131,13 @@ public sealed class MainWindow : Window
         switch (nav.SelectedIndex) { case 1: Agents(); break; case 2: Proxies(); break; case 3: Usage(); break; case 4: Protection(); break; case 5: page.Children.Add(addons); break; case 6: QuickLaunch(); break; default: Overview(); break; }
     }
     HyperlinkButton ReleaseLink() => new() { Content = "Официальный выпуск", NavigateUri = new Uri(connectionEngine?["releaseURL"]?.ToString() is {Length:>0} link ? link : SingBoxRelease.Url) };
-    async Task DiscoverAgents()
+    async Task<JsonArray?> DiscoverAgents(JsonNode config)
     {
         try {
             var paths = new JsonObject();
-            foreach(var a in Config["agents"]!.AsArray()) paths[a!["id"]!.ToString()] = a["executable"]!.ToString();
-            installedAgents = JsonNode.Parse(await core.Call(["discover-agents"], paths.ToJsonString()))!.AsArray();
-            discoveryError = null;
-        } catch { discoveryError = "Не удалось обновить обнаружение CLI. Показан прежний список. Повторите обновление."; }
+            foreach(var a in config["agents"]!.AsArray()) paths[a!["id"]!.ToString()] = a["executable"]!.ToString();
+            return JsonNode.Parse(await core.Call(["discover-agents"], paths.ToJsonString()))!.AsArray();
+        } catch { return null; }
     }
     void Overview()
     {
@@ -164,14 +220,13 @@ public sealed class MainWindow : Window
             if(!routeBaselines.ContainsKey(id))routeBaselines[id]=(JsonObject)saved.DeepClone();
             routeDrafts.Set(next);bool dirty=RouteDirty(saved);save.IsEnabled=dirty;cancel.IsEnabled=dirty;check.IsEnabled=!dirty&&!string.IsNullOrEmpty(saved["profileID"]?.ToString());launch.IsEnabled=Available(saved);hint.Text=dirty?"Для нового запуска: сохраните или отмените изменения. Открытые сессии не изменятся.":"";
         }
-        // Cancelling a local draft needs no core operation and must not be
-        // dropped while a background refresh still owns the operation gate.
+        // Cancelling a local draft needs no core operation and must work during any other.
         cancel.Click+=(_,_)=>{routeDrafts.Cancel(id);routeBaselines.Remove(id);select.SelectedIndex=0;for(int i=0;i<profiles.Count;i++)if(profiles[i]!["id"]!.ToString()==saved["profileID"]!.ToString())select.SelectedIndex=i+1;mode.SelectedIndex=saved["mode"]!.ToString() switch{"api"=>1,"strict"=>2,_=>0};path.Text=saved["executable"]!.ToString();Update();};
         select.SelectionChanged+=(_,_)=>Update();mode.SelectionChanged+=(_,_)=>Update();path.PropertyChanged+=(_,e)=>{if(e.Property==TextBox.TextProperty)Update();};Update();
         page.Children.Add(Stack(Text(saved["name"]!.ToString(),20),Text($"Сохранено: {RouteDrafts.Profile(Config,saved["profileID"]?.ToString())} · {RouteDrafts.Mode(saved["mode"]?.ToString())}"),Text("Прокси-профиль"),select,Text("Защита запуска"),mode,Text("Guarded и Strict на Windows/Linux блокируют запуск. «Только API» выбирается явно и допускает прямые соединения потомков."),Text("Путь к исходному CLI"),path,hint,Actions(save,cancel),Actions(check,launch)));
         page.Children.Add(new Separator());page.Children.Add(Text("Обнаружение и видимость",20));
         if(discoveryError!=null)page.Children.Add(Text(discoveryError));
-        page.Children.Add(Button("Обновить список",async()=>{await DiscoverAgents();Render();}));
+        page.Children.Add(Button("Обновить список",async()=>{ShowAgents(await DiscoverAgents(Config));Render();}));
         foreach(var found in installedAgents.OfType<JsonObject>()){
             string foundId=found["id"]!.ToString();
             var visible=new CheckBox{Content=found["name"]!.ToString(),IsChecked=!hiddenAgents.Contains(foundId)};
@@ -188,7 +243,7 @@ public sealed class MainWindow : Window
         }
         page.Children.Add(Button("Настроить дополнения и папки",OpenAddons));
     }
-    async Task BeginEngineCheck(){try{await UpdateEngine();}catch{message.Text="Не удалось проверить выпуски. Повторите проверку.";}}
+    Task BeginEngineCheck()=>Poll(async()=>{var next=await core.Json(["engine","updates"]);return ()=>ShowEngine(next);},"Не удалось проверить выпуски. Повторите проверку.");
     async Task EditBypass()
     {
         if (snapshot["bypass"] is not JsonObject current) return;
@@ -215,7 +270,7 @@ public sealed class MainWindow : Window
         if(EngineUpdating)engineBox.Children.Add(new ProgressBar{Minimum=0,Maximum=100,Value=connectionEngine?["progress"]?.GetValue<int>()??0,IsIndeterminate=connectionEngine?["updateState"]?.ToString()=="checking"});
         if(panel.Notice!=null)engineBox.Children.Add(Text(panel.Notice));
         if(panel.Primary!=null){var install=Button(panel.Primary,InstallEngine);install.Classes.Add("accent");engineBox.Children.Add(install);}
-        var check=Button("Проверить обновления",()=>UpdateEngine(true));check.IsEnabled=!EngineUpdating;engineBox.Children.Add(check);
+        var check=Button("Проверить обновления",UpdateEngine);check.IsEnabled=!EngineUpdating;engineBox.Children.Add(check);
         var secondary=Stack();
         if(panel.ShowIntegrity)secondary.Children.Add(Button("Проверить целостность",CheckEngine));
         secondary.Children.Add(ReleaseLink());
@@ -284,8 +339,9 @@ public sealed class MainWindow : Window
     void Usage() { page.Children.Add(Text("Наблюдаемые счётчики — не счёт провайдера. Отсутствующие данные неизвестны.")); var rows = snapshot["usage"]!.AsArray(); if (rows.Count == 0) page.Children.Add(Card(Text("Нет данных о токенах. Отсутствие событий не означает нулевой расход.", 22))); foreach (var r in rows) { string Count(string key) => r!["available"]?.AsArray().Any(v => v!.ToString() == key) == true ? r["counts"]![key]!.ToString() : "—"; page.Children.Add(Card(Stack(Text($"{r!["agent"]} · {(r["model"]!.ToString() == "unknown" ? "Модель неизвестна" : r["model"])}", 20), Text($"Вход: {Count("input")}  Выход: {Count("output")}  Кэш: {Count("cached")}  Кэш · запись: {Count("cacheWrite")}  Рассуждения: {Count("reasoning")}"), Text(r["source"]!.ToString())))); } page.Children.Add(Text("Claude: OTEL metrics; Codex/agy: явный JSON stream/import через комплектный CLI. Промпты, ответы и ключи не сохраняются.")); }
     void Protection() { page.Children.Add(Card(Stack(Text("Защита по платформам", 22), Text("macOS: проверяемый Sandbox дерева процессов. Windows/Linux: Guard и Strict пока недоступны и блокируют запуск. API-режим задаёт прокси окружением, без защиты от обхода дочерними командами."), Text("Сбой прокси не включает прямой fallback в брокере. Системная изоляция DNS/IPv6/UDP/IPC не заявляется. Не активируются расширения, firewall или настройки сети хоста.")))); }
     async Task Smoke() { if(ConnectionAcceptance.Enabled){await ConnectionAcceptance.Run(core,this,page);if(Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime acceptance)acceptance.Shutdown(Environment.ExitCode);return;} try { if (snapshot["config"] == null) throw new InvalidOperationException("No core"); await DesktopSmoke.Run(core, this, page); Environment.ExitCode = 0; } catch (Exception error) { Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new{desktopSmoke="failed",phase=DesktopSmoke.Phase,errorClass=error.GetType().Name,regressionCheck=ProfileAndAgentSmoke.CheckNumber})); Environment.ExitCode = 1; } finally { await DesktopSmoke.Cleanup(core);if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime d) d.Shutdown(Environment.ExitCode); } }
-    public Task SmokeRefresh()=>Refresh();
-    public bool SmokeBusy=>busy;
+    public Task SmokeRefresh(){epoch++;return Refresh();}
+    internal bool SmokeTicking=>polls>0;
+    internal Task SmokeTick()=>Tick();
     internal void SetPreviewSnapshot(JsonObject state, JsonArray discovered) { snapshot = (JsonObject)state.DeepClone(); installedAgents = (JsonArray)discovered.DeepClone(); connectionEngine = new JsonObject { ["state"] = "missing", ["message"] = "Ядро не установлено" }; engineUpdatesRequested = true; Render(); }
     public Task AcceptanceAddEngine(string path)=>AddEngineFile(path);
     public bool SmokeLaunchBlocked()=>page.GetVisualDescendants().OfType<Button>().Where(b=>b.Content?.ToString()=="Открыть в терминале").Count(b=>!b.IsEnabled)==3;
