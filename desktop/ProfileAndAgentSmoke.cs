@@ -28,6 +28,8 @@ static class ProfileAndAgentSmoke
             TextBox[] Paths()=>window.GetVisualDescendants().OfType<TextBox>().Where(x=>x.PlaceholderText=="Абсолютный путь к исходному CLI").ToArray();
             var paths=Paths();
             Button Find(string text)=>window.GetVisualDescendants().OfType<Button>().First(b=>b.Content?.ToString()==text);
+            // The configuration was restored behind the page's back: drop what it still shows as a draft.
+            Find("Отменить изменения").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             var check=Find("Проверить прокси");var launch=Find("Открыть в терминале");
             Require(check.IsEnabled&&launch.IsEnabled,"Saved API configuration must allow its actions");
             int before=combos[0].SelectedIndex;combos[0].SelectedIndex=combos[0].ItemCount-1;
