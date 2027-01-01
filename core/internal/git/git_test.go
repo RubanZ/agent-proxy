@@ -95,6 +95,24 @@ func TestPushTellsARefusalFromSilence(t *testing.T) {
 	if refused, e := push(remote.Dir, first); refused || e != nil || run(remote, "rev-parse", "main") != first {
 		t.Errorf("accepted: %v %v", refused, e)
 	}
+	// The question sends nothing, and a colleague who was first does not mean a refusal.
+	path := filepath.ToSlash(remote.Dir)
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	for commit, where := range map[string]string{next: "on top", other: "behind"} {
+		fixed, server := local.At("file://" + path)
+		if e := fixed.MayPush(ctx, server, commit, "main"); e != nil || run(remote, "rev-parse", "main") != first {
+			t.Errorf("may push %s: %v", where, e)
+		}
+		if _, e := remote.Run(ctx, nil, "cat-file", "-e", commit); e == nil {
+			t.Errorf("the question has sent the commit %s", where)
+		}
+		fixed, server = local.At("file://" + path + "-none")
+		if e := fixed.MayPush(ctx, server, commit, "main"); e == nil || strings.Contains(e.Error(), "права записи") {
+			t.Errorf("no repository: %v", e)
+		}
+	}
 	if refused, e := push(remote.Dir, other); !refused || e == nil || !strings.Contains(e.Error(), "[rejected]") {
 		t.Errorf("somebody else was first: %v %v", refused, e)
 	}
@@ -130,18 +148,28 @@ func TestSSHTargetIsThatOfGit(t *testing.T) {
 		{"", "git", "work", "22", "git git.example.org 22"},
 		{"", "git", "other.example.org", "", "git other.example.org 22"},
 		{" -p 2200", "git", "other.example.org", "", "git other.example.org 2200"},
+		{"", "", "other.example.org", "", " other.example.org 22"}, // the name of whoever runs it
 	} {
 		command := "ssh -F '" + filepath.ToSlash(settings) + "'" + c.options
 		if e := os.WriteFile(config, []byte("[core]\n\tsshCommand = \""+command+"\"\n"), 0600); e != nil {
 			t.Fatal(e)
 		}
 		user, host, port, e := r.SSHTarget(context.Background(), c.user, c.host, c.port)
+		if c.user == "" && c.host != "work" {
+			if user == "" {
+				t.Error("no user")
+			}
+			user = ""
+		}
 		if got := user + " " + host + " " + port; e != nil || got != c.want {
 			t.Errorf("%+v: %s %v", c, got, e)
 		}
 	}
-	t.Setenv("GIT_SSH_COMMAND", "no-such-ssh")
-	if _, _, _, e := r.SSHTarget(context.Background(), "git", "work", ""); e == nil {
-		t.Error("an unknown command has answered")
+	// Another client: it fails, says nothing or not everything.
+	for _, command := range []string{"no-such-ssh", "true", "echo hostname", "echo port"} {
+		t.Setenv("GIT_SSH_COMMAND", command)
+		if user, host, port, e := r.SSHTarget(context.Background(), "git", "work", "22"); e == nil {
+			t.Errorf("%s has answered: %s %s %s", command, user, host, port)
+		}
 	}
 }

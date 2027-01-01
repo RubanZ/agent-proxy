@@ -231,6 +231,9 @@ func old(t *testing.T, m *Manager, n Note) Note {
 }
 
 func TestPublicationIsBlocked(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	r := newRemote(t)
 	m := colleague(t, r)
 	var log strings.Builder
@@ -273,6 +276,9 @@ func TestPublicationIsBlocked(t *testing.T) {
 }
 
 func TestPublicationNeedsConsentToTheShownFile(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	r := newRemote(t)
 	m := colleague(t, r)
 	ok(t, m.Words("Ромашка", true))
@@ -334,8 +340,13 @@ func TestPublicationNeedsConsentToTheShownFile(t *testing.T) {
 }
 
 func TestHostileFilesDoNotGetInAndDoNotDisturb(t *testing.T) {
+	together(t)
 	for _, filter := range []string{"true", "false"} { // servers without partial download too
-		t.Run("filter "+filter, func(t *testing.T) { hostileFiles(t, filter) })
+		t.Run("filter "+filter, func(t *testing.T) {
+			if !apart(t) {
+				hostileFiles(t, filter)
+			}
+		})
 	}
 }
 func hostileFiles(t *testing.T, filter string) {
@@ -410,6 +421,7 @@ func hostileFiles(t *testing.T, filter string) {
 }
 
 func TestReplacedAndDeletedTeamNotesStayHidden(t *testing.T) {
+	together(t)
 	first := note(id("a"), func(n *Note) { n.Title = "Порт первый" })
 	second := note(id("b"), func(n *Note) { n.Title = "Порт второй"; n.Supersedes = id("a") })
 	foreign := note(id("c"), func(n *Note) {
@@ -426,6 +438,9 @@ func TestReplacedAndDeletedTeamNotesStayHidden(t *testing.T) {
 		"a loop":            {{first, second, foreign}, append([]blob{first, second, foreign}, loop...)},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if apart(t) {
+				return
+			}
 			r := newRemote(t)
 			r.push()
 			m := colleague(t, r)
@@ -457,6 +472,9 @@ func TestReplacedAndDeletedTeamNotesStayHidden(t *testing.T) {
 }
 
 func TestReplaceAndRetract(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	r := newRemote(t)
 	anna, boris := colleague(t, r), colleague(t, r)
 	first := add(t, anna, app, Note{Title: "Порт первый"})
@@ -570,6 +588,9 @@ func TestParallelPublicationsKeepBothNotes(t *testing.T) {
 }
 
 func TestRefusedPushIsNotAPublication(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	if runtime.GOOS == "windows" {
 		t.Skip("the hook of the test repository is a shell script")
 	}
@@ -592,6 +613,9 @@ func TestRefusedPushIsNotAPublication(t *testing.T) {
 }
 
 func TestRewrittenAndBrokenCopiesRecover(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	r := newRemote(t)
 	r.push(note(id("a"), func(n *Note) { n.Title = "Порт первый" }), note(id("b"), func(n *Note) { n.Title = "Порт второй" }))
 	m := colleague(t, r)

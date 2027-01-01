@@ -130,6 +130,11 @@ func (m *Manager) send(ctx context.Context, t teamEntry, p Publication) (Draft, 
 		if d.Commit, e = commitFile(ctx, repo, head, d); e != nil {
 			return stop(e, again)
 		}
+		if attempt == 1 { // asked while nothing has been sent, so a failure here is certain
+			if e = repo.MayPush(ctx, server, d.Commit, d.Branch); e != nil {
+				return stop(masked(e), again)
+			}
+		}
 		refused, e := repo.Push(ctx, server, d.Commit, d.Branch)
 		d.Published = true
 		if e != nil {

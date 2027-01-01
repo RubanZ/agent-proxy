@@ -4,112 +4,87 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"net"
 	"net/http"
+	"net/http/cgi"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"agentproxy.dev/core/internal/git"
 )
 
-// TestMain also plays git and ssh, so that a test can step in between two commands of a
-// publication on every system. The real Git still does all the work.
+// The programs that play git and ssh are made once for all the tests.
+var programs = sync.OnceValues(func() (string, error) {
+	if dir := os.Getenv("TEST_PROGRAMS"); dir != "" {
+		return dir, nil
+	}
+	dir, e := os.MkdirTemp("", "fakegit")
+	if e != nil {
+		return "", e
+	}
+	os.Setenv("TEST_PROGRAMS", dir) // also for the tests in their own processes
+	end := ""
+	if runtime.GOOS == "windows" {
+		end = ".exe"
+	}
+	for _, name := range []string{"git", "ssh"} {
+		if out, e := exec.Command("go", "build", "-o", filepath.Join(dir, name, name+end), "testdata/fakegit/main.go").CombinedOutput(); e != nil {
+			return "", fmt.Errorf("%w\n%s", e, out)
+		}
+	}
+	return dir, nil
+})
+
 func TestMain(m *testing.M) {
-	switch strings.TrimSuffix(filepath.Base(os.Args[0]), ".exe") {
-	case "git":
-		os.Exit(playGit(os.Args[1:]))
-	case "ssh":
-		os.Exit(playSSH(os.Args[1:]))
+	mine := os.Getenv("TEST_PROGRAMS") == ""
+	code := m.Run()
+	if dir := os.Getenv("TEST_PROGRAMS"); mine && dir != "" {
+		os.RemoveAll(dir)
 	}
-	os.Exit(m.Run())
-}
-func runReal(stdin io.Reader, args ...string) int {
-	c := exec.Command(os.Getenv("TEST_GIT"), args...)
-	c.Stdin, c.Stdout, c.Stderr = stdin, os.Stdout, os.Stderr
-	if c.Run() != nil {
-		return max(c.ProcessState.ExitCode(), 1)
-	}
-	return 0
-}
-func playGit(args []string) int {
-	at := func(name string) bool { return os.Getenv(name) != "" && slices.Contains(args, os.Getenv(name)) }
-	change := func() {
-		raw, e := os.ReadFile(os.Getenv("TEST_SETTINGS"))
-		if e == nil {
-			e = os.WriteFile(os.Getenv("GIT_CONFIG_GLOBAL"), raw, 0600)
-		}
-		if e != nil {
-			panic(e)
-		}
-	}
-	if at("TEST_BEFORE") {
-		change()
-	}
-	var in io.Reader = os.Stdin
-	pushes, _ := os.ReadFile(os.Getenv("TEST_PUSHES"))
-	if at("TEST_EXTRA_FILE") && len(pushes) == 0 {
-		raw, _ := io.ReadAll(in)
-		first, _, _ := strings.Cut(string(raw), "\t")
-		in = strings.NewReader(string(raw) + first + "\textra\x00")
-	}
-	code := 0
-	if len(pushes) > 0 && slices.Contains(args, "push") {
-		if e := os.WriteFile(os.Getenv("TEST_PUSHES"), pushes[1:], 0600); e != nil {
-			panic(e)
-		}
-		code = playPush(rune(pushes[0]), args)
-	} else {
-		code = runReal(in, args...)
-	}
-	if at("TEST_AFTER") {
-		change()
-	}
-	return code
+	os.Exit(code)
 }
 
-// playPush is one push that does not go as usual.
-func playPush(what rune, args []string) int {
-	repository := os.Getenv("TEST_REPOSITORY")
-	commit := func(message, tree string) {
-		c := exec.Command(os.Getenv("TEST_GIT"), "--git-dir="+repository, "commit-tree", "-p", "main", "-m", message, tree)
-		out, e := c.Output()
-		if e == nil {
-			e = exec.Command(os.Getenv("TEST_GIT"), "--git-dir="+repository, "update-ref", "refs/heads/main", strings.TrimSpace(string(out))).Run()
-		}
-		if e != nil {
-			panic(e)
-		}
+// together lets a test run at the same time as others, if its parts are apart.
+func together(t *testing.T) {
+	if os.Getenv("TEST_APART") == "" {
+		t.Parallel()
 	}
-	if what == 'r' { // a rival is first
-		commit("rival", "main^{tree}")
-		return runReal(os.Stdin, args...)
+}
+
+// apart runs the rest of a test in its own process, at the same time as others. Git takes its
+// settings from the environment, and a process has only one. It returns true when this is done.
+func apart(t *testing.T) bool {
+	t.Helper()
+	if os.Getenv("TEST_APART") != "" {
+		return false
 	}
-	if what != 'd' { // dropped on the way to the server
-		c := exec.Command(os.Getenv("TEST_GIT"), args...)
-		if out, e := c.CombinedOutput(); e != nil {
-			panic(string(out))
-		}
+	t.Parallel()
+	_, e := programs()
+	ok(t, e)
+	var name []string
+	for _, part := range strings.Split(t.Name(), "/") {
+		name = append(name, "^"+regexp.QuoteMeta(part)+"$")
 	}
-	switch what {
-	case 'u': // a colleague undoes it at once
-		commit("undo", "main~1^{tree}")
-	case 'g': // the repository is gone
-		if e := os.Rename(repository, repository+".gone"); e != nil {
-			panic(e)
-		}
+	c := exec.Command(os.Args[0], "-test.v", "-test.timeout=3m", "-test.run="+strings.Join(name, "/"))
+	c.Env = append(os.Environ(), "TEST_APART=1", "GORACE="+os.Getenv("GORACE")+" atexit_sleep_ms=0")
+	out, e := c.CombinedOutput()
+	switch {
+	case strings.Contains(string(out), "--- SKIP: "+t.Name()+" ("):
+		t.Skipf("%s", out)
+	case e != nil || !strings.Contains(string(out), "--- PASS: "+t.Name()+" ("): // the second means that nothing was run
+		t.Errorf("%v\n%s", e, out)
 	}
-	// In all these cases the answer is lost, whatever the text for the person looks like.
-	if report := os.Getenv("TEST_REPORT"); report != "" {
-		fmt.Printf("To x\n!\t%s\t%s\nDone\n", args[len(args)-1], report)
-	}
-	fmt.Fprintln(os.Stderr, " ! [rejected] main -> main (fetch first)\nerror: the connection is lost")
-	return 1
+	return true
 }
 
 // pushes tells how the next pushes go, one letter for each.
@@ -127,66 +102,24 @@ func pushes(t *testing.T, r remote, letters string) {
 	})
 }
 
-// playSSH is a server with one repository, and maybe with another one behind port 2222. It
-// also answers what a name from the settings stands for.
-func playSSH(args []string) int {
-	if slices.Contains(args, "-G") {
-		user, host, port := "local", args[len(args)-1], "22"
-		if name, rest, ok := strings.Cut(host, "@"); ok {
-			user, host = name, rest
-		} else if strings.HasSuffix(host, "-alice") {
-			user = "alice"
-		}
-		if i := slices.Index(args, "-p"); i >= 0 {
-			port = args[i+1]
-		} else if strings.HasSuffix(host, "-port") {
-			port = "2222"
-		}
-		for _, end := range []string{"-work", "-alice", "-port"} {
-			host = strings.TrimSuffix(host, end)
-		}
-		fmt.Printf("user %s\nhostname %s\nport %s\n", user, host, port)
-		return 0
-	}
-	command, path, _ := strings.Cut(strings.TrimPrefix(args[len(args)-1], "git-"), " ")
-	if strings.Trim(path, "'/") != "Team/Notes.git" {
-		return 1
-	}
-	repository := os.Getenv("TEST_SSH_REPOSITORY")
-	if other := os.Getenv("TEST_SSH_PORT_2222"); other != "" && slices.Contains(args, "2222") {
-		repository = other
-	}
-	return runReal(os.Stdin, command, repository)
-}
-
-// play puts the programs of this file before the real ones.
+// play puts the programs before the real ones.
 func play(t *testing.T, names ...string) {
 	t.Helper()
-	real := os.Getenv("TEST_GIT") // a test may come here twice
-	if real == "" {
-		found, e := exec.LookPath("git")
+	if os.Getenv("TEST_GIT") == "" { // a test may come here twice
+		real, e := exec.LookPath("git")
 		ok(t, e)
-		real = found
+		t.Setenv("TEST_GIT", real)
 	}
-	self, e := os.Executable()
+	dir, e := programs()
 	ok(t, e)
-	raw, e := os.ReadFile(self)
-	ok(t, e)
-	dir := t.TempDir()
 	for _, name := range names {
-		if runtime.GOOS == "windows" {
-			name += ".exe"
-		}
-		ok(t, os.WriteFile(filepath.Join(dir, name), raw, 0700))
+		t.Setenv("PATH", filepath.Join(dir, name)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	}
-	t.Setenv("TEST_GIT", real)
-	t.Setenv("GORACE", os.Getenv("GORACE")+" atexit_sleep_ms=0") // or every command takes a second longer
 	if slices.Contains(names, "ssh") {
-		t.Setenv("GIT_SSH", filepath.Join(dir, "ssh")) // whatever the environment of the tests has
+		t.Setenv("GIT_SSH", filepath.Join(dir, "ssh", "ssh")) // whatever the environment of the tests has
 		t.Setenv("GIT_SSH_COMMAND", "")
 		os.Unsetenv("GIT_SSH_COMMAND")
 	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
 // settings adds lines to the settings of the Git user at once.
@@ -221,6 +154,7 @@ func answer(t *testing.T, v any) map[string]any {
 
 // Whatever the settings of Git say, a note goes to the repository that the person has seen.
 func TestNoteGoesOnlyToTheShownRepository(t *testing.T) {
+	together(t)
 	for name, more := range map[string]func(shown, other string) string{
 		"pushurl":             func(_, other string) string { return "[remote \"team\"]\n\tpushurl = " + other + "\n" },
 		"url":                 func(_, other string) string { return "[remote \"team\"]\n\turl = " + other + "\n" },
@@ -232,6 +166,9 @@ func TestNoteGoesOnlyToTheShownRepository(t *testing.T) {
 	} {
 		for _, moment := range []string{"after the preview", "before the push"} {
 			t.Run(name+" "+moment, func(t *testing.T) {
+				if apart(t) {
+					return
+				}
 				shown, other := newRemote(t), newRemote(t)
 				m := colleague(t, shown)
 				n := add(t, m, app, Note{Title: "Заметка для своей команды"})
@@ -284,6 +221,9 @@ func TestSyncStaysInItsRepository(t *testing.T) {
 // forgets the port, the user, the letter case and ".git"; here each of them may mean another
 // server or another folder.
 func TestSameRepository(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	play(t, "ssh")
 	repo := git.Repo{Dir: filepath.Join(t.TempDir(), "none")}
 	const web, ssh = "https://git.example.org/Team/Notes.git", "ssh://git@git.example.org/Team/Notes.git"
@@ -318,6 +258,9 @@ func TestSameRepository(t *testing.T) {
 
 // Another port is another server: whether this one is closed to strangers says nothing about that one.
 func TestAnotherPortIsAnotherServer(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	const address, other = "ssh://git@git.example.org:22/Team/Notes.git", "ssh://git@git.example.org:2222/Team/Notes.git"
 	first, second := newRemote(t), newRemote(t)
 	play(t, "ssh")
@@ -358,6 +301,9 @@ func TestAnotherPortIsAnotherServer(t *testing.T) {
 
 // The command that the user has given to Git may choose the port as well, or not be OpenSSH at all.
 func TestSSHCommandOfTheUser(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	const address = "git@git.example.org:Team/Notes.git"
 	first, second := newRemote(t), newRemote(t)
 	play(t, "ssh")
@@ -369,11 +315,16 @@ func TestSSHCommandOfTheUser(t *testing.T) {
 	m.http = &http.Client{Transport: server(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(401) })}
 	plain, e := os.ReadFile(os.Getenv("GIT_CONFIG_GLOBAL"))
 	ok(t, e)
-	for options, want := range map[string]string{"-i ~/key": "private", "-p 2222": "unknown"} {
+	for options, want := range map[string]string{"-i ~/key": "private", "-p 2222": "unknown", "-silent": "unknown"} {
 		ok(t, os.WriteFile(os.Getenv("GIT_CONFIG_GLOBAL"), []byte(string(plain)+"[core]\n\tsshCommand = \\\""+ssh+"\\\" "+options+"\n"), 0600))
 		ok(t, m.AddTeam(ctx, "team", address, "main"))
 		if got := team(t, m).Visibility; got != want {
 			t.Errorf("%s: %s, want %s", options, got, want)
+		}
+		// Whatever is known about it, an address that was given directly works.
+		ok(t, m.Allow("team", app.Key, true))
+		if sent := publish(t, m, Publication{ID: add(t, m, app, Note{Title: "Заметка"}).ID}); sent.Visibility != want {
+			t.Errorf("%s: published as %s, want %s", options, sent.Visibility, want)
 		}
 		ok(t, m.RemoveTeam("team"))
 		// The same command may stand between HTTPS and SSH.
@@ -390,8 +341,12 @@ func TestSSHCommandOfTheUser(t *testing.T) {
 
 // Many people read by HTTPS addresses and let Git use SSH for the same repository.
 func TestAnotherAddressOfTheSameRepositoryWorks(t *testing.T) {
+	together(t)
 	for _, base := range []string{"git@git.example.org:", "ssh://git@git.example.org/", "git@git.example.org-work:"} {
 		t.Run(base, func(t *testing.T) {
+			if apart(t) {
+				return
+			}
 			r := newRemote(t)
 			addSettings(t, "[url \""+base+"\"]\n\tinsteadOf = https://git.example.org/\n")
 			play(t, "ssh")
@@ -429,6 +384,7 @@ func TestAnotherAddressOfTheSameRepositoryWorks(t *testing.T) {
 
 // The commit has one identity, the shown one, and it cannot change after the last check.
 func TestCommitHasOnlyTheShownIdentity(t *testing.T) {
+	together(t)
 	bad := "[user]\n\tname = " + fakeKey + "\n\temail = changed@example.org\n[author]\n\tname = " + fakeKey + "\n[committer]\n\tname = " + fakeKey + "\n[i18n]\n\tcommitEncoding = latin1\n"
 	for name, prepare := range map[string]func(t *testing.T){
 		"another committer": func(t *testing.T) {
@@ -439,6 +395,9 @@ func TestCommitHasOnlyTheShownIdentity(t *testing.T) {
 		"before the push":      func(t *testing.T) { settingsAt(t, "TEST_BEFORE", "push", bad) },
 	} {
 		t.Run(name, func(t *testing.T) {
+			if apart(t) {
+				return
+			}
 			r := newRemote(t)
 			m := colleague(t, r)
 			n := add(t, m, app, Note{Title: "Проверенная заметка"})
@@ -491,6 +450,9 @@ func TestCommitWithAnotherChangeIsNotSent(t *testing.T) {
 
 // The server accepted the note, but the answer did not arrive.
 func TestAcceptedPushWithLostAnswer(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	r := newRemote(t)
 	m := colleague(t, r)
 	n := add(t, m, app, Note{Title: "Доставка с потерянным ответом"})
@@ -516,9 +478,13 @@ const anotherName = "[user]\n\tname = Другое Имя\n"
 // The commit in the history of the branch proves that it was accepted. The files do not
 // matter: a colleague has already undone it, and the settings would not allow it any more.
 func TestAcceptedPushIsFoundInTheHistory(t *testing.T) {
+	together(t)
 	for _, retract := range []bool{false, true} {
 		for _, filter := range []string{"true", "false"} { // whether the server can leave files out
 			t.Run(fmt.Sprintf("retract %v, filter %s", retract, filter), func(t *testing.T) {
+				if apart(t) {
+					return
+				}
 				r := newRemote(t)
 				r.git("", "config", "uploadpack.allowFilter", filter)
 				r.push(note(id("a"), func(n *Note) { n.Title = "Порт первый" }))
@@ -552,6 +518,7 @@ func TestAcceptedPushIsFoundInTheHistory(t *testing.T) {
 
 // After a push without an answer no later refusal means that the note was not sent.
 func TestUnclearPushStaysUnclear(t *testing.T) {
+	together(t)
 	hidden := func(t *testing.T, r remote) { r.git("", "config", "receive.hideRefs", "refs/heads/main") }
 	for name, c := range map[string]struct {
 		pushes, settings, report string
@@ -570,6 +537,9 @@ func TestUnclearPushStaysUnclear(t *testing.T) {
 		"the repository is gone":      {pushes: "g"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if apart(t) {
+				return
+			}
 			defer func(before time.Duration) { pushRetries = before }(pushRetries)
 			r := newRemote(t)
 			r.push(note(id("a"), func(*Note) {}))
@@ -605,12 +575,16 @@ func TestUnclearPushStaysUnclear(t *testing.T) {
 
 // The server has answered for the branch: this is a refusal, and nothing unclear is left.
 func TestRefusalOfTheServerIsCertain(t *testing.T) {
+	together(t)
 	for name, c := range map[string]struct{ pushes, settings, reason string }{
 		"the server does not allow it": {"", "", "[remote rejected]"},
 		"a rival, then another author": {"r", anotherName, "изменились"},
 		"a rival, then no identity":    {"r", "[user]\n\tname =\n\temail =\n", "user.name"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			if apart(t) {
+				return
+			}
 			r := newRemote(t)
 			r.push(note(id("a"), func(*Note) {}))
 			m := colleague(t, r)
@@ -630,6 +604,100 @@ func TestRefusalOfTheServerIsCertain(t *testing.T) {
 				t.Errorf("the repository has %v", files)
 			}
 		})
+	}
+}
+
+// Reading is allowed and writing is not: a usual mistake of the first connection. It is found
+// before the push, so a person does not withdraw keys that have not left the computer.
+func TestNoRightToWrite(t *testing.T) {
+	if apart(t) {
+		return
+	}
+	r := newRemote(t)
+	play(t, "ssh")
+	t.Setenv("TEST_SSH_REPOSITORY", r.dir)
+	m := manager(t)
+	m.http = &http.Client{Transport: server(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(401) })}
+	noRight(t, r, m, "git@git.example.org:Team/Notes.git", "denied to reader", func(no string) { t.Setenv("TEST_SSH_READ_ONLY", no) })
+}
+func noRight(t *testing.T, r remote, m *Manager, address, reason string, readOnly func(no string)) {
+	t.Helper()
+	r.push(note(id("a"), func(*Note) {}))
+	ok(t, m.AddTeam(ctx, "team", address, "main"))
+	ok(t, m.Allow("team", app.Key, true))
+	for _, p := range []Publication{{Store: "team", ID: add(t, m, app, Note{Title: "Заметка"}).ID}, {Store: "team", ID: id("a"), Retract: true}} {
+		d, e := m.Publish(ctx, p)
+		ok(t, e)
+		p.Hash, p.Accept = d.Hash, true
+		readOnly("1")
+		before := r1(r)
+		if _, e = m.Publish(ctx, p); e == nil || !strings.HasPrefix(e.Error(), "заметка не отправлена: нет права записи в репозиторий") || !strings.Contains(e.Error(), reason) || r1(r) != before {
+			t.Errorf("read only, %+v: %v", p, e)
+		}
+		readOnly("")
+		if sent, e := m.Publish(ctx, p); e != nil || sent.Commit != r1(r) {
+			t.Errorf("the right is given: %+v %v", sent, e)
+		}
+	}
+}
+
+// The same with the HTTPS client and server of Git itself.
+func TestNoRightToWriteOverHTTPS(t *testing.T) {
+	if apart(t) {
+		return
+	}
+	free, e := net.Listen("tcp", "127.0.0.1:0")
+	if e != nil && os.Getenv("CI") == "" {
+		t.Skip("no ports in a session of an agent: ", e)
+	}
+	ok(t, e)
+	free.Close()
+	program, e := exec.LookPath("git")
+	ok(t, e)
+	r := newRemote(t)
+	r.git("", "config", "http.receivepack", "true")
+	addSettings(t, "[http]\n\tsslVerify = false\n[credential]\n\thelper =\n\thelper = \"!f() { echo username=reader; echo password=x; }; f\"\n")
+	t.Setenv("NO_PROXY", "127.0.0.1")
+	t.Setenv("no_proxy", "127.0.0.1")
+	backend := &cgi.Handler{Path: program, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + filepath.ToSlash(filepath.Dir(r.dir)), "GIT_HTTP_EXPORT_ALL=1"}}
+	var readOnly atomic.Bool
+	var received atomic.Int32
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _, known := r.BasicAuth()
+		switch write := strings.Contains(r.URL.String(), "git-receive-pack"); {
+		case !known:
+			w.Header().Set("WWW-Authenticate", `Basic realm="notes"`)
+			w.WriteHeader(401)
+			return
+		case write && readOnly.Load():
+			w.WriteHeader(403)
+			return
+		case write && r.Method == "POST":
+			received.Add(1)
+		}
+		backend.ServeHTTP(w, r)
+	}))
+	defer s.Close()
+	m := manager(t)
+	m.http = s.Client()
+	noRight(t, r, m, s.URL+"/team.git", "403", func(no string) { readOnly.Store(no != "") })
+	if got := received.Load(); got != 2 { // two publications: the question before each one has sent nothing
+		t.Errorf("the server has received %d pushes", got)
+	}
+}
+
+// The repository disappears before the push: nothing was sent, but the rights are not the reason.
+func TestNoAnswerBeforeThePush(t *testing.T) {
+	r := newRemote(t)
+	m := colleague(t, r)
+	p := Publication{Store: "team", ID: add(t, m, app, Note{Title: "Заметка"}).ID}
+	d, e := m.Publish(ctx, p)
+	ok(t, e)
+	pushes(t, r, "")
+	t.Setenv("TEST_CHECK", "gone")
+	p.Hash, p.Accept = d.Hash, true
+	if _, e = m.Publish(ctx, p); e == nil || !strings.HasPrefix(e.Error(), "заметка не отправлена: ") || strings.Contains(e.Error(), "права записи") {
+		t.Errorf("%v", e)
 	}
 }
 
@@ -686,6 +754,9 @@ func TestSecretsInSettingsOfAStore(t *testing.T) {
 // Whoever writes to the repository knows the IDs of published notes. Under another project
 // an ID means another note: it neither hides nor replaces ours.
 func TestAnotherProjectCannotTouchNotesByID(t *testing.T) {
+	if apart(t) {
+		return
+	}
 	r := newRemote(t)
 	m := colleague(t, r)
 	n := add(t, m, app, Note{Title: "Вебхук своего проекта", Keywords: []string{"вебхук"}})
@@ -731,15 +802,21 @@ func TestAnotherProjectCannotTouchNotesByID(t *testing.T) {
 
 // Every refusal here means that somebody else's commit got through, so it is not a reason to give up.
 func TestColleaguesWhoAreFirstManyTimes(t *testing.T) {
+	together(t)
 	for _, letters := range []string{"rrrrrrr", "dr"} { // in the second case the first push is lost on the way
-		r := newRemote(t)
-		r.push(note(id("a"), func(*Note) {}))
-		m := colleague(t, r)
-		n := add(t, m, app, Note{Title: "Заметка"})
-		pushes(t, r, letters)
-		if sent := publish(t, m, Publication{ID: n.ID}); r1(r) != sent.Commit || len(r.files()) != 3 {
-			t.Errorf("%s: sent %s, the repository has %s with %v", letters, sent.Commit, r1(r), r.files())
-		}
+		t.Run(letters, func(t *testing.T) {
+			if apart(t) {
+				return
+			}
+			r := newRemote(t)
+			r.push(note(id("a"), func(*Note) {}))
+			m := colleague(t, r)
+			n := add(t, m, app, Note{Title: "Заметка"})
+			pushes(t, r, letters)
+			if sent := publish(t, m, Publication{ID: n.ID}); r1(r) != sent.Commit || len(r.files()) != 3 {
+				t.Errorf("sent %s, the repository has %s with %v", sent.Commit, r1(r), r.files())
+			}
+		})
 	}
 }
 
