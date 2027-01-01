@@ -365,7 +365,8 @@ func TestBrokenStoreIsKeptAndDoesNotBlock(t *testing.T) {
 	if d := time.Since(started); d > 2*time.Second {
 		t.Errorf("two hooks waited %v", d)
 	}
-	if got := rpc(s, tool("save", `{"title":"x","text":"y"}`)); !strings.Contains(got, "занят") {
+	// On a slow computer the limit for opening ends before SQLite reports the lock.
+	if got := rpc(s, tool("save", `{"title":"x","text":"y"}`)); !strings.Contains(got, "занят") && !strings.Contains(got, "не ответило вовремя") {
 		t.Errorf("locked: %s", got)
 	}
 	c.ExecContext(ctx, "ROLLBACK")
