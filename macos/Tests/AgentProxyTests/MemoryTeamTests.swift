@@ -254,13 +254,15 @@ import XCTest
         }
     }
     func testChangedFileAfterUnknownOutcomeKeepsTheDoubt() async throws {
-        for retract in [false, true] {
+        // The hash changes with the rules as well, so only the text tells whether this is the same file.
+        for (retract, another) in [(false, false), (false, true), (true, false), (true, true)] {
+            var second = Self.draft(hash: "bbb", file: another ? Self.file + "\nAnother line\n" : Self.file)
             try write(Self.draft(), "draft.json")
             let p = await publication(retract: retract); p.accepted = true
             XCTAssertNil(p.doubt)
             try put(Self.lost, "fail-confirm")
             await p.send()
-            try put(Self.stale, "fail-confirm"); try write(Self.draft(hash: "bbb"), "draft.json")
+            try put(Self.stale, "fail-confirm"); try write(second, "draft.json")
             await p.send()
             XCTAssertEqual(p.phase, .shown); XCTAssertEqual(p.draft?.hash, "bbb"); XCTAssertTrue(p.changed)
             XCTAssertEqual(p.doubt?.contains("неизвестен"), true)
@@ -276,11 +278,29 @@ import XCTest
             try put("AgentProxy Dev: хранилище занято другой операцией, повторите позже\n", "fail-confirm")
             await p.send()
             XCTAssertEqual(p.phase, .shown); XCTAssertNotNil(p.doubt)
+            second.published = true; try write(second, "sent.json")
             try drop("fail-confirm"); _ = calls()
             await p.send()
             XCTAssertEqual(confirmations(), ["memory \(retract ? "retract" : "publish") n1 --store=team --confirm=bbb --accept-warnings"])
-            XCTAssertEqual(p.phase, .sent); XCTAssertNil(p.doubt)
+            XCTAssertEqual(p.phase, .sent); XCTAssertEqual(p.doubt != nil, another)
         }
+    }
+    /// From the review: F1 may stay in the history whatever happens to F2.
+    func testReviewNewFileCannotSettleUnknownOldFile() async throws {
+        let p = await publication(); p.accepted = true
+        try put(Self.lost, "fail-confirm")
+        await p.send()
+        var second = Self.draft(hash: "bbb", file: Self.file + "\nA different reviewed file\n")
+        try put(Self.stale, "fail-confirm"); try write(second, "draft.json")
+        await p.send()
+        XCTAssertNotNil(p.doubt)
+        p.accepted = true; p.reviewed = true
+        try drop("fail-confirm")
+        second.published = true; second.commit = String(repeating: "b", count: 40)
+        try write(second, "sent.json")
+        await p.send()
+        XCTAssertEqual(p.phase, .sent)
+        XCTAssertNotNil(p.doubt, "Success of different F2 does not settle the unknown F1")
     }
     /// The store was connected again under the same name: its answers say nothing about the first repository.
     func testAnotherRepositoryDoesNotSettleTheDoubt() async throws {
@@ -291,7 +311,7 @@ import XCTest
         try put(Self.stale, "fail-confirm"); try write(other, "draft.json")
         await p.send()
         p.accepted = true; p.reviewed = true
-        try drop("fail-confirm")
+        try drop("fail-confirm"); other.published = true; try write(other, "sent.json")
         await p.send()
         XCTAssertEqual(p.phase, .sent); XCTAssertNotNil(p.doubt)
     }
@@ -304,6 +324,19 @@ import XCTest
         await p.send()
         XCTAssertNil(p.doubt); XCTAssertFalse(p.sendable)
         XCTAssertFalse(p.changeText.contains("не отправлен"))
+        // Removed by a colleague since: the earlier file had been sent all the same.
+        try write(Self.draft(hash: "ccc"), "draft.json")
+        await p.check()
+        XCTAssertFalse(p.changeText.contains("не отправлен"))
+    }
+    func testAnotherFileFoundInTheRepositoryKeepsTheDoubt() async throws {
+        let p = await publication(); p.accepted = true
+        try put(Self.lost, "fail-confirm")
+        await p.send()
+        var there = Self.draft(hash: "bbb", file: Self.file + "\nAnother line\n"); there.published = true
+        try put(Self.stale, "fail-confirm"); try write(there, "draft.json")
+        await p.send()
+        XCTAssertNotNil(p.doubt); XCTAssertFalse(p.sendable)
     }
     func testUnreadableAnswerAndUnfamiliarErrorAreUnknown() async throws {
         try put("{", "sent.json")
@@ -339,9 +372,9 @@ import XCTest
         let stale = "заметка не отправлена: файл, правила или результаты проверок изменились", lost = "неизвестно, ушла ли заметка: ядро не ответило. Повторите ту же команду: второй копии не будет"
         @MainActor func screen(_ name: String, _ size: NSSize, end: Bool = false, _ view: @MainActor () async throws -> AnyView) async throws {
             for theme in [NSAppearance.Name.aqua, .darkAqua] {
-                for file in ["fail-confirm"] { try? drop(file) }
+                for file in ["fail-confirm", "fail-publish"] { try? drop(file) }
                 var unchecked = Self.draft(findings: [Self.mail, Self.access]); unchecked.visibility = "unknown"; unchecked.pushURL = "ssh://git@git.example.org/demo/notes.git"
-                try write(unchecked, "draft.json"); try write(Self.status(), "status.json"); try write([Self.teamNote], "notes.json"); try write(Self.teamNote, "note.json")
+                try write(unchecked, "draft.json"); try write(Self.sent(), "sent.json"); try write(Self.status(), "status.json"); try write([Self.teamNote], "notes.json"); try write(Self.teamNote, "note.json")
                 model.snapshot = Self.snapshot(); model.memory = MemoryState(); model.memory.status = Self.status(); model.selection = "memory"; model.error = nil
                 let suffix = theme == .aqua ? "-light" : "-dark", view = try await view()
                 try await draw("memory-team-" + name + suffix, AnyView(view.environmentObject(model)), size, theme, end: end ? "memory-team-" + name + "-end" + suffix : nil)
@@ -373,6 +406,21 @@ import XCTest
                 try self.put(stale, "fail-confirm"); try self.write(Self.draft(hash: "bbb"), "draft.json"); await p.send()
             } }
         }
+        for retract in [false, true] {
+            try await screen(retract ? "retract-sent-with-doubt" : "sent-with-doubt", sheet) { try await publication(retract: retract) { p in
+                p.accepted = true; try self.put(lost, "fail-confirm"); await p.send()
+                var second = Self.draft(hash: "bbb", file: Self.file + "\nAnother line\n")
+                try self.put(stale, "fail-confirm"); try self.write(second, "draft.json"); await p.send()
+                second.published = true; second.commit = Self.sent().commit; try self.write(second, "sent.json"); try self.drop("fail-confirm")
+                p.accepted = true; p.reviewed = true; await p.send()
+                XCTAssertEqual(p.phase, .sent)
+            } }
+        }
+        let replaced = "настройки Git (insteadOf) ведут вместо адреса хранилища в другой репозиторий: ssh://git@very-long-internal-host.git.example.org:2222/department/platform/demo-team-notes.git. Уберите эту замену или подключите хранилище прямо по этому адресу"
+        try await screen("replaced-connect", NSSize(width: 560, height: 420)) { AnyView(MemoryTeamSheet(name: "team", url: "https://git.example.org/demo/notes.git", failure: memorySentence(replaced))) }
+        try await screen("replaced-sync", NSSize(width: 860, height: 800)) { var t = Self.team(); t.error = replaced; return AnyView(Form { MemoryTeamSection(team: t) }.formStyle(.grouped)) }
+        try await screen("replaced-publish", sheet) { try self.put("AgentProxy Dev: " + replaced, "fail-publish"); return try await publication() }
+        try await screen("replaced-banner", window) { self.model.error = replaced; return AnyView(ContentView()) }
         try await screen("sent", sheet) { try await publication { p in p.accepted = true; await p.send() } }
         try await screen("retract", sheet) { try await publication(Self.draft(findings: [], file: "---\nid: n1\ndeleted: 2027-01-01\nauthor: Demo Person\n---\n", retract: true), retract: true) }
         try await screen("notes", window) { self.model.memory.store = "team"; self.model.memory.notes = [Self.teamNote]; return AnyView(ContentView()) }
